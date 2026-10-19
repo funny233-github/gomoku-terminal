@@ -141,7 +141,7 @@ terminal text selection (`y` copies the position code through OSC 52).
 | `u` | undo |
 | `n` | new game (keeps settings) |
 | `r` / `f` / `v` | rotate 90° / flip horizontally / flip vertically |
-| `d` | forbidden points (Renju) |
+| `d` | re-query forbidden points (Renju) |
 | `i` | toggle move numbers |
 | `e` | best-move label: none / score / win rate |
 | `c` | toggle the cursor highlight (off by default) |
@@ -160,6 +160,16 @@ The best move is marked with a green dot; `e` cycles what is written next
 to it (nothing, the engine score such as `M13`/`321`, or the win rate such
 as `92%`). The cursor highlight is off by default (the cursor position is
 shown at the start of the status line); `c` turns the highlight back on.
+
+Under `--rule 2` (Renju) the forbidden points for black are requested together
+with every search, marked with `×` on the board and counted in the status line;
+playing on one is rejected. `d` re-queries them manually.
+
+Start from an existing position with `--moves`:
+
+```bash
+cargo run --release -p gomocalc-tui -- ... --rule 2 --moves F10 A15 H8 A14
+```
 
 Analysis starts automatically after each move; pass `--no-auto` to disable that.
 `--no-mouse` starts with mouse capture off. `--ascii` switches the board to

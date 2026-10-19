@@ -249,6 +249,16 @@ impl App {
             self.error = Some(e.to_string());
             return;
         }
+        // Renju: the engine answers YXSHOWFORBID before it starts the search,
+        // so the markers are already fresh when the analysis stream arrives.
+        if self.want_forbid() {
+            if let Err(e) = self.engine.show_forbid() {
+                self.error = Some(e.to_string());
+                return;
+            }
+        } else {
+            self.analysis.set_forbid(Vec::new());
+        }
         if let Err(e) = self
             .engine
             .send(&format!("INFO TIME_LEFT {}", self.opts.time_left_ms.max(1)))
@@ -315,6 +325,10 @@ impl App {
             self.set_status("对局已结束，按 n 开新局");
             return;
         }
+        if self.analysis.forbid().contains(&self.cursor) {
+            self.set_status("禁手点：连珠规则下黑棋不能下这里");
+            return;
+        }
         if self.thinking {
             self.stop();
         }
@@ -348,6 +362,7 @@ impl App {
             self.analysis.clear();
             self.last_result = None;
             self.history.truncate(self.game.moves().len());
+            self.refresh_forbid();
             self.dirty = true;
         } else {
             self.set_status("没有可悔的棋");
@@ -384,6 +399,7 @@ impl App {
         self.cursor = Coord::new(size / 2, size / 2);
         self.settings_orig = (size, rule);
         self.settings_size_value = size;
+        self.refresh_forbid();
         self.dirty = true;
     }
 
@@ -423,7 +439,34 @@ impl App {
         self.analysis.clear();
         self.last_result = None;
         self.history.clear();
+        self.refresh_forbid();
         self.dirty = true;
+    }
+
+    /// Renju forbidden points only exist for black while the game is running.
+    pub fn want_forbid(&self) -> bool {
+        self.opts.rule == Rule::Renju
+            && !self.game.is_over()
+            && self.game.side_to_move() == Color::Black
+    }
+
+    /// Refresh the forbidden-point markers when the engine is idle.
+    pub fn refresh_forbid(&mut self) {
+        if !self.want_forbid() {
+            self.analysis.set_forbid(Vec::new());
+            return;
+        }
+        if self.thinking {
+            // Never replace the engine board underneath a running search.
+            return;
+        }
+        if let Err(e) = self.engine.write_board(&self.game) {
+            self.error = Some(e.to_string());
+            return;
+        }
+        if let Err(e) = self.engine.show_forbid() {
+            self.error = Some(e.to_string());
+        }
     }
 
     pub fn show_forbid(&mut self) {
@@ -820,6 +863,7 @@ mod tests {
         YXNBEST*) echo 'INFO PV 0'; echo 'INFO NUMPV 1'; echo 'INFO DEPTH 12';
                   echo 'INFO EVAL 123'; echo 'INFO WINRATE 0.6';
                   echo 'INFO BESTLINE 6,7 7,8'; echo 'INFO PV DONE'; echo '6,7';;
+        YXSHOWFORBID*) echo 'FORBID 0607.';;
         YXSTOP*) ;;
     esac
 done"#,
@@ -865,6 +909,37 @@ done"#,
         assert_eq!(app.history.last().copied(), Some(40));
         // follow_best moved the cursor to the engine's move
         assert_eq!(app.cursor, Coord::new(6, 7));
+    }
+
+    #[test]
+    fn renju_forbid_points_are_fetched_and_block_moves() {
+        let engine = fake_engine("forbid");
+        let game = Game::new(15, Rule::Renju).unwrap();
+        let mut app = App::new(
+            engine,
+            game,
+            SearchOptions {
+                rule: Rule::Renju,
+                ..Default::default()
+            },
+            "x".to_string(),
+            false,
+            false,
+        );
+        app.refresh_forbid();
+        for _ in 0..100 {
+            app.tick();
+            if !app.analysis.forbid().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(app.analysis.forbid(), &[Coord::new(6, 7)]);
+
+        app.cursor = Coord::new(6, 7);
+        app.place();
+        assert_eq!(app.game.moves().len(), 0, "forbidden move must be rejected");
+        assert!(app.status.is_some());
     }
 
     #[test]

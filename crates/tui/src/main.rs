@@ -96,6 +96,10 @@ struct Args {
     /// Use ASCII board glyphs (X/O/+/.) instead of ●○•·.
     #[arg(long)]
     ascii: bool,
+
+    /// Start from a position: `--moves h8 i9` or `--moves h8i9`.
+    #[arg(long = "moves", num_args = 1.., value_name = "MOVE")]
+    moves: Vec<String>,
 }
 
 fn main() -> ExitCode {
@@ -156,7 +160,11 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     };
     engine.configure(&opts)?;
 
-    let game = Game::new(args.size, rule)?;
+    let mut game = Game::new(args.size, rule)?;
+    if !args.moves.is_empty() {
+        let text = args.moves.join(" ");
+        game.set_moves(&gomocalc_core::parse_position(&text, args.size)?)?;
+    }
     let mut app = App::new(
         engine,
         game,
@@ -166,6 +174,7 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         !args.no_mouse,
     );
     app.ascii = args.ascii;
+    app.refresh_forbid();
 
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

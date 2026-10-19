@@ -664,7 +664,13 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
         (who.to_string(), Style::new().fg(Color::Gray))
     };
     let cursor = app.cursor.notation(app.game.size());
-    let text = format!("{cursor} · {text}");
+    let mut text = format!("{cursor} · {text}");
+    if app.want_forbid() {
+        let n = app.analysis.forbid().len();
+        if n > 0 {
+            text.push_str(&format!(" · 禁手 {n} 点"));
+        }
+    }
     frame.render_widget(Paragraph::new(Span::styled(text, style)), cols[0]);
 
     if app.thinking {
@@ -739,7 +745,7 @@ const HELP: &[(&str, &str)] = &[
     ("u", "悔棋"),
     ("n", "新局（保留设置）"),
     ("r / f / v", "旋转 90° / 左右翻转 / 上下翻转"),
-    ("d", "显示禁手点（连珠规则）"),
+    ("d", "重新查询禁手点（连珠规则下自动刷新）"),
     ("i", "显示手数"),
     ("e", "最佳点显示：不显示 / 评分 / 胜率"),
     ("c", "光标高亮开关"),
