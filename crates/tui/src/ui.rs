@@ -12,6 +12,8 @@ use ratatui::Frame;
 use crate::app::{App, GridGeom, Overlay, SETTING_ROWS};
 
 const DIM: Style = Style::new().fg(Color::DarkGray);
+/// Wood-ish board background, so the board reads as the main surface.
+const BOARD_BG: Color = Color::Rgb(48, 39, 22);
 const ACCENT: Style = Style::new().fg(Color::Cyan);
 const WARN: Style = Style::new().fg(Color::LightRed);
 
@@ -74,18 +76,43 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
 
 fn render_main(frame: &mut Frame, area: Rect, app: &mut App) {
     let size = u16::from(app.game.size());
-    let board_w = size * 2 + 8;
-    if area.width < board_w + 18 {
-        draw_board(frame, area, app);
-        return;
-    }
-    let cols =
-        Layout::horizontal([Constraint::Length(board_w), Constraint::Fill(1)]).split(area);
-    draw_board(frame, cols[0], app);
-    draw_panel(frame, cols[1], app);
-}
 
-// ------------------------------------------------------------------- board
+    // Grow the cells when the terminal allows it: a big board is the point of
+    // the app, the analysis panel only gets a compact fixed-width column.
+    let mut chosen = (2u16, 1u16);
+    for (cw, ch) in [(4u16, 2u16), (3, 2), (2, 1)] {
+        let board_w = cw * size + 8;
+        let board_h = ch * size + 3;
+        if board_h <= area.height && area.width >= board_w + 36 {
+            chosen = (cw, ch);
+            break;
+        }
+    }
+    let (cell_w, cell_h) = chosen;
+    let board_w = (cell_w * size + 8).min(area.width);
+    let panel_w = area.width.saturating_sub(board_w).min(42);
+    let total = board_w + panel_w;
+    let left = area.x + area.width.saturating_sub(total) / 2;
+
+    let board_box_h = (cell_h * size + 3).min(area.height);
+    let board_area = Rect {
+        x: left,
+        y: area.y + (area.height - board_box_h) / 2,
+        width: board_w,
+        height: board_box_h,
+    };
+    draw_board(frame, board_area, app, cell_w, cell_h);
+
+    if panel_w >= 18 {
+        let panel_area = Rect {
+            x: left + board_w,
+            y: area.y,
+            width: panel_w,
+            height: area.height,
+        };
+        draw_panel(frame, panel_area, app);
+    }
+}
 
 fn star_points(size: u8) -> Vec<u8> {
     let s = i32::from(size);
@@ -99,7 +126,7 @@ fn star_points(size: u8) -> Vec<u8> {
     points
 }
 
-fn draw_board(frame: &mut Frame, area: Rect, app: &mut App) {
+fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h: u16) {
     let size = app.game.size();
     let title = format!(" 棋盘 · {}×{} ", size, size);
     let block = Block::default()
@@ -109,20 +136,23 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let need_w = u16::from(size) * 2 + 3;
-    let need_h = u16::from(size) + 1;
+    let need_w = u16::from(size) * cell_w + 3;
+    let need_h = u16::from(size) * cell_h + 1;
     if inner.width < need_w || inner.height < need_h {
-        frame.render_widget(
-            Paragraph::new("终端太小，无法显示棋盘").style(WARN),
-            inner,
-        );
+        frame.render_widget(Paragraph::new("终端太小，无法显示棋盘").style(WARN), inner);
         app.grid = GridGeom::default();
         return;
     }
 
     let x0 = inner.x + 3;
     let y0 = inner.y;
-    app.grid = GridGeom { x0, y0, size };
+    app.grid = GridGeom {
+        x0,
+        y0,
+        size,
+        cell_w,
+        cell_h,
+    };
 
     let snapshot = app.analysis.snapshot();
     let best = snapshot
@@ -138,17 +168,24 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App) {
     let stars = star_points(size);
     let cursor = app.cursor;
     let show_index = app.show_index;
+    let ascii = app.ascii;
     let forbid = &snapshot.forbid;
 
     let buf = frame.buffer_mut();
+    // board background over the grid and its coordinate margins
+    for yy in y0..y0 + u16::from(size) * cell_h {
+        for xx in inner.x..inner.x + inner.width {
+            buf[(xx, yy)].set_bg(BOARD_BG);
+        }
+    }
     for y in 0..size {
         for x in 0..size {
             let coord = Coord::new(x, y);
-            let cx = x0 + u16::from(x) * 2;
-            let cy = y0 + u16::from(y);
+            let cx = x0 + u16::from(x) * cell_w;
+            let cy = y0 + u16::from(y) * cell_h;
             let stone = app.game.color_at(coord).ok().flatten();
 
-            let (black, white, star, empty) = if app.ascii {
+            let (black, white, star, empty) = if ascii {
                 ('X', 'O', '+', '.')
             } else {
                 ('●', '○', '•', '·')
@@ -194,7 +231,7 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App) {
                 }
             }
 
-            let mut style = Style::new().fg(fg);
+            let mut style = Style::new().fg(fg).bg(BOARD_BG);
             if let Some((a, b)) = win {
                 if on_segment(coord, a, b) {
                     style = style.bg(Color::Rgb(32, 52, 82));
@@ -204,11 +241,23 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App) {
                 style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
             }
 
-            let c0 = &mut buf[(cx, cy)];
+            // paint the whole cell so the win highlight and the cursor cover
+            // the padding as well
+            for dy in 0..cell_h {
+                for dx in 0..cell_w {
+                    let cell = &mut buf[(cx + dx, cy + dy)];
+                    cell.set_symbol(" ");
+                    cell.set_style(style);
+                }
+            }
+
+            let gx = cx + (cell_w - 1) / 2;
+            let gy = cy + (cell_h - 1) / 2;
+            let c0 = &mut buf[(gx, gy)];
             c0.set_symbol(&glyph.to_string());
             c0.set_style(style);
 
-            let c1 = &mut buf[(cx + 1, cy)];
+            let c1 = &mut buf[(gx + 1, gy)];
             c1.set_symbol(&ann.to_string());
             let mut ann_style = style;
             if ann != ' ' {
@@ -221,17 +270,19 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App) {
     // rank labels (left and right) and file labels (bottom)
     for y in 0..size {
         let label = format!("{:>2}", u32::from(size) - u32::from(y));
-        let cy = y0 + u16::from(y);
-        buf.set_string(inner.x, cy, &label, DIM);
-        let right = x0 + u16::from(size) * 2 + 1;
+        let gy = y0 + u16::from(y) * cell_h + (cell_h - 1) / 2;
+        let label_style = Style::new().fg(Color::Gray).bg(BOARD_BG);
+        buf.set_string(inner.x, gy, &label, label_style);
+        let right = x0 + u16::from(size) * cell_w + 1;
         if right + 1 < inner.x + inner.width {
-            buf.set_string(right, cy, &label, DIM);
+            buf.set_string(right, gy, &label, label_style);
         }
     }
-    let fy = y0 + u16::from(size);
+    let fy = y0 + u16::from(size) * cell_h;
     for x in 0..size {
         let label = format!("{}", (b'A' + x) as char);
-        buf.set_string(x0 + u16::from(x) * 2, fy, &label, DIM);
+        let fx = x0 + u16::from(x) * cell_w + (cell_w - 1) / 2;
+        buf.set_string(fx, fy, &label, DIM);
     }
 }
 
@@ -806,11 +857,15 @@ mod tests {
         text.chars().filter(|c| !c.is_whitespace()).collect()
     }
 
-    fn draw(app: &mut App) -> String {
-        let backend = TestBackend::new(100, 34);
+    fn draw_sized(app: &mut App, width: u16, height: u16) -> String {
+        let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| render(frame, app)).unwrap();
         buffer_text(terminal.backend().buffer())
+    }
+
+    fn draw(app: &mut App) -> String {
+        draw_sized(app, 100, 34)
     }
 
     #[test]
@@ -819,8 +874,10 @@ mod tests {
         let mut app = test_app("dump");
         app.show_index = true;
         app.preview = true;
-        let text = draw(&mut app);
-        println!("{text}");
+        println!("=== 100x34 ===");
+        println!("{}", draw_sized(&mut app, 100, 34));
+        println!("=== 120x40 ===");
+        println!("{}", draw_sized(&mut app, 120, 40));
     }
 
     #[test]

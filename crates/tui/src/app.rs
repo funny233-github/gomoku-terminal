@@ -19,15 +19,20 @@ pub struct GridGeom {
     pub x0: u16,
     pub y0: u16,
     pub size: u8,
+    pub cell_w: u16,
+    pub cell_h: u16,
 }
 
 impl GridGeom {
     pub fn cell_at(&self, col: u16, row: u16) -> Option<Coord> {
-        if self.size == 0 || col < self.x0 || row < self.y0 {
+        if self.size == 0 || self.cell_w == 0 || self.cell_h == 0 {
             return None;
         }
-        let x = (col - self.x0) / 2;
-        let y = row - self.y0;
+        if col < self.x0 || row < self.y0 {
+            return None;
+        }
+        let x = (col - self.x0) / self.cell_w;
+        let y = (row - self.y0) / self.cell_h;
         if x < u16::from(self.size) && y < u16::from(self.size) {
             Some(Coord::new(x as u8, y as u8))
         } else {
@@ -718,6 +723,8 @@ mod tests {
             x0: 5,
             y0: 3,
             size: 15,
+            cell_w: 2,
+            cell_h: 1,
         };
         assert_eq!(grid.cell_at(5, 3), Some(Coord::new(0, 0)));
         assert_eq!(grid.cell_at(6, 3), Some(Coord::new(0, 0)));
@@ -728,6 +735,18 @@ mod tests {
         assert_eq!(grid.cell_at(5 + 30, 3), None);
         assert_eq!(grid.cell_at(5, 3 + 14), Some(Coord::new(0, 14)));
         assert_eq!(grid.cell_at(5, 3 + 15), None);
+
+        let big = GridGeom {
+            x0: 5,
+            y0: 3,
+            size: 15,
+            cell_w: 4,
+            cell_h: 2,
+        };
+        assert_eq!(big.cell_at(5, 3), Some(Coord::new(0, 0)));
+        assert_eq!(big.cell_at(8, 4), Some(Coord::new(0, 0)));
+        assert_eq!(big.cell_at(9, 5), Some(Coord::new(1, 1)));
+        assert_eq!(big.cell_at(5 + 59, 3 + 29), Some(Coord::new(14, 14)));
     }
 
     fn fake_engine(tag: &str) -> Engine {
