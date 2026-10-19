@@ -48,6 +48,38 @@ pub enum Overlay {
     Settings,
 }
 
+/// How the value of the best move is shown next to it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EvalDisplay {
+    None,
+    Score,
+    Winrate,
+}
+
+impl EvalDisplay {
+    pub fn next(self) -> Self {
+        match self {
+            EvalDisplay::None => EvalDisplay::Score,
+            EvalDisplay::Score => EvalDisplay::Winrate,
+            EvalDisplay::Winrate => EvalDisplay::None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            EvalDisplay::None => "不显示",
+            EvalDisplay::Score => "评分",
+            EvalDisplay::Winrate => "胜率",
+        }
+    }
+}
+
+impl Default for EvalDisplay {
+    fn default() -> Self {
+        EvalDisplay::Winrate
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Transform {
     Rotate,
@@ -55,7 +87,7 @@ pub enum Transform {
     FlipV,
 }
 
-pub const SETTING_ROWS: usize = 9;
+pub const SETTING_ROWS: usize = 11;
 
 pub struct App {
     pub engine: Engine,
@@ -69,6 +101,8 @@ pub struct App {
     pub selected_pv: usize,
     pub preview: bool,
     pub show_index: bool,
+    pub show_cursor: bool,
+    pub eval_display: EvalDisplay,
     pub ascii: bool,
     pub auto_analyze: bool,
     pub follow_best: bool,
@@ -120,6 +154,8 @@ impl App {
             selected_pv: 0,
             preview: false,
             show_index: false,
+            show_cursor: false,
+            eval_display: EvalDisplay::default(),
             ascii: false,
             auto_analyze,
             follow_best: true,
@@ -480,6 +516,14 @@ impl App {
             }
             7 => self.opts.ponder = !self.opts.ponder,
             8 => self.auto_analyze = !self.auto_analyze,
+            9 => {
+                self.eval_display = if delta > 0 {
+                    self.eval_display.next()
+                } else {
+                    self.eval_display.next().next()
+                }
+            }
+            10 => self.show_cursor = !self.show_cursor,
             _ => {}
         }
         self.dirty = true;
@@ -545,6 +589,18 @@ impl App {
             KeyCode::Char('d') => self.show_forbid(),
             KeyCode::Char('i') => {
                 self.show_index = !self.show_index;
+            }
+            KeyCode::Char('e') => {
+                self.eval_display = self.eval_display.next();
+                self.set_status(&format!("最佳点显示：{}", self.eval_display.label()));
+            }
+            KeyCode::Char('c') => {
+                self.show_cursor = !self.show_cursor;
+                self.set_status(if self.show_cursor {
+                    "光标高亮：开"
+                } else {
+                    "光标高亮：关"
+                });
             }
             KeyCode::Char('b') => {
                 self.follow_best = !self.follow_best;

@@ -2,14 +2,14 @@
 
 use std::collections::HashMap;
 
-use gomocalc_core::{Color as StoneColor, Coord, Rule};
+use gomocalc_core::{AnalysisSnapshot, Color as StoneColor, Coord, Rule};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Gauge, Paragraph, Row, Sparkline, Table, Wrap};
 use ratatui::Frame;
 
-use crate::app::{App, GridGeom, Overlay, SETTING_ROWS};
+use crate::app::{App, EvalDisplay, GridGeom, Overlay, SETTING_ROWS};
 
 const DIM: Style = Style::new().fg(Color::DarkGray);
 /// Wood-ish board background, so the board reads as the main surface.
@@ -177,7 +177,9 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
     let stars = star_points(size);
     let cursor = app.cursor;
     let show_index = app.show_index;
+    let show_cursor = app.show_cursor;
     let ascii = app.ascii;
+    let best_label = best_label_for(app, &snapshot);
     let forbid = &snapshot.forbid;
     // A full grid needs a row for the vertical connectors.
     let grid_lines = cell_h >= 2;
@@ -201,6 +203,7 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
         glyph: char,
         ann: char,
         ann_style: Style,
+        is_best: bool,
     }
 
     let mut views: Vec<CellView> = Vec::with_capacity(usize::from(size) * usize::from(size));
@@ -271,8 +274,8 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
                     style = style.bg(Color::Rgb(32, 52, 82));
                 }
             }
-            if coord == cursor {
-                // Soft selection instead of a full reverse-video block.
+            if show_cursor && coord == cursor {
+                // Optional soft selection; hidden by default.
                 style = style.bg(CURSOR_BG).add_modifier(Modifier::BOLD);
             }
             let mut ann_style = style;
@@ -284,6 +287,7 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
                 glyph,
                 ann,
                 ann_style,
+                is_best: best_here,
             });
         }
     }
@@ -352,6 +356,31 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
             c0.set_symbol(&view.glyph.to_string());
             c0.set_style(view.style);
 
+            if view.is_best {
+                if let Some(label) = &best_label {
+                    let len = label.chars().count() as u16;
+                    let style = Style::new()
+                        .fg(Color::LightGreen)
+                        .bg(Color::Rgb(26, 64, 44));
+                    // Right of the dot when it fits, otherwise a small plate on
+                    // the connector row below it.
+                    let pos = if len + 1 <= cell_w {
+                        Some((gx + 1, gy))
+                    } else if cell_h >= 2 && len <= cell_w {
+                        Some((cx, cy + 1))
+                    } else {
+                        None
+                    };
+                    if let Some((lx, ly)) = pos {
+                        for (i, ch) in label.chars().enumerate() {
+                            let cell = &mut buf[(lx + i as u16, ly)];
+                            cell.set_symbol(&ch.to_string());
+                            cell.set_style(style);
+                        }
+                        continue;
+                    }
+                }
+            }
             if view.ann != ' ' {
                 let c1 = &mut buf[(gx + 1, gy)];
                 c1.set_symbol(&view.ann.to_string());
@@ -571,6 +600,31 @@ fn draw_panel(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(sparkline, chart[1]);
 }
 
+fn best_label_for(app: &App, snapshot: &AnalysisSnapshot) -> Option<String> {
+    if app.eval_display == EvalDisplay::None {
+        return None;
+    }
+    let pv = snapshot.pvs.iter().find(|pv| pv.rank == 0);
+    let eval = pv
+        .and_then(|p| p.eval.clone())
+        .or_else(|| app.last_result.as_ref().and_then(|r| r.eval.clone()));
+    let winrate = pv
+        .and_then(|p| p.winrate)
+        .or_else(|| app.last_result.as_ref().and_then(|r| r.winrate));
+    match app.eval_display {
+        EvalDisplay::None => None,
+        EvalDisplay::Score => eval.and_then(|e| {
+            let raw = e.raw().trim_start_matches('+').to_string();
+            if raw.is_empty() || raw.starts_with("VAL") {
+                None
+            } else {
+                Some(raw)
+            }
+        }),
+        EvalDisplay::Winrate => winrate.map(|w| format!("{:.0}%", w * 100.0)),
+    }
+}
+
 fn kv(label: &'static str, value: String) -> Span<'static> {
     Span::styled(
         format!("{label}{value}   "),
@@ -602,6 +656,8 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
         };
         (who.to_string(), Style::new().fg(Color::Gray))
     };
+    let cursor = app.cursor.notation(app.game.size());
+    let text = format!("{cursor} · {text}");
     frame.render_widget(Paragraph::new(Span::styled(text, style)), cols[0]);
 
     if app.thinking {
@@ -618,8 +674,13 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
             .best
             .map(|c| c.notation(app.game.size()))
             .unwrap_or_else(|| "-".into());
+        let value = best_label_for(app, &app.analysis.snapshot()).unwrap_or_default();
         frame.render_widget(
-            Paragraph::new(Span::styled(format!("最佳 {best} "), DIM)).alignment(Alignment::Right),
+            Paragraph::new(Span::styled(
+                format!("最佳 {best} {value} "),
+                Style::new().fg(Color::LightGreen),
+            ))
+            .alignment(Alignment::Right),
             cols[1],
         );
     }
@@ -673,6 +734,8 @@ const HELP: &[(&str, &str)] = &[
     ("r / f / v", "旋转 90° / 左右翻转 / 上下翻转"),
     ("d", "显示禁手点（连珠规则）"),
     ("i", "显示手数"),
+    ("e", "最佳点显示：不显示 / 评分 / 胜率"),
+    ("c", "光标高亮开关"),
     ("b", "分析完成后光标是否跳到最佳点"),
     ("[ / ] / 滚轮", "选择第几路 PV"),
     ("Tab", "在棋盘上预览所选 PV"),
@@ -731,6 +794,8 @@ fn render_settings(frame: &mut Frame, area: Rect, app: &App) {
         format!("{} MB", app.opts.hash_mb),
         on_off(app.opts.ponder),
         on_off(app.auto_analyze),
+        app.eval_display.label().to_string(),
+        on_off(app.show_cursor),
     ];
     let labels = [
         "规则",
@@ -742,6 +807,8 @@ fn render_settings(frame: &mut Frame, area: Rect, app: &App) {
         "置换表",
         "后台思考",
         "自动分析",
+        "最佳点显示",
+        "光标高亮",
     ];
     let lines: Vec<Line> = labels
         .iter()
@@ -919,7 +986,7 @@ mod tests {
             EngineEvent::Info { key: "NUMPV".into(), value: "1".into() },
             EngineEvent::Info { key: "DEPTH".into(), value: "18".into() },
             EngineEvent::Info { key: "SELDEPTH".into(), value: "22".into() },
-            EngineEvent::Info { key: "EVAL".into(), value: "+M13".into() },
+            EngineEvent::Info { key: "EVAL".into(), value: "-M13".into() },
             EngineEvent::Info { key: "WINRATE".into(), value: "0.99".into() },
             EngineEvent::Info { key: "TOTALNODES".into(), value: "1200000".into() },
             EngineEvent::Info { key: "TOTALTIME".into(), value: "1500".into() },
@@ -967,6 +1034,7 @@ mod tests {
         let mut app = test_app("dump");
         app.show_index = true;
         app.preview = false;
+        app.eval_display = EvalDisplay::Score;
         println!("=== 100x34 ===");
         println!("{}", draw_sized(&mut app, 100, 34));
         println!("=== 120x40 ===");

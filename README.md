@@ -142,6 +142,8 @@ terminal text selection (`y` copies the position code through OSC 52).
 | `r` / `f` / `v` | rotate 90° / flip horizontally / flip vertically |
 | `d` | forbidden points (Renju) |
 | `i` | toggle move numbers |
+| `e` | best-move label: none / score / win rate |
+| `c` | toggle the cursor highlight (off by default) |
 | `b` | follow the best move with the cursor |
 | `[` `]` / wheel | select PV |
 | `Tab` | preview the selected PV on the board |
@@ -152,6 +154,11 @@ terminal text selection (`y` copies the position code through OSC 52).
 | `F2` / `,` | settings |
 | `?` / `F1` | help |
 | `q` / `Ctrl-C` | quit |
+
+The best move is marked with a green dot; `e` cycles what is written next
+to it (nothing, the engine score such as `M13`/`321`, or the win rate such
+as `92%`). The cursor highlight is off by default (the cursor position is
+shown at the start of the status line); `c` turns the highlight back on.
 
 Analysis starts automatically after each move; pass `--no-auto` to disable that.
 `--no-mouse` starts with mouse capture off. `--ascii` switches the board to
