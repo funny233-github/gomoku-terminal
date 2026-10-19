@@ -1,0 +1,10 @@
+[package]
+name = "gomocalc-core"
+description = "Rapfi/Piskvork protocol client: engine session, analysis aggregation, game state"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
