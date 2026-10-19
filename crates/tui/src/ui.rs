@@ -77,18 +77,25 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
 fn render_main(frame: &mut Frame, area: Rect, app: &mut App) {
     let size = u16::from(app.game.size());
 
-    // Grow the cells when the terminal allows it: a big board is the point of
-    // the app, the analysis panel only gets a compact fixed-width column.
-    let mut chosen = (2u16, 1u16);
-    for (cw, ch) in [(4u16, 2u16), (3, 2), (2, 1)] {
-        let board_w = cw * size + 8;
-        let board_h = ch * size + 3;
-        if board_h <= area.height && area.width >= board_w + 36 {
-            chosen = (cw, ch);
+    // Cell sizes that can draw a full grid need ch >= 2 (one row for the
+    // vertical connectors). Prefer the biggest one that still leaves room for
+    // the analysis panel, then fall back to filling the width alone.
+    let candidates = [(4u16, 2u16), (3, 2), (2, 2), (2, 1)];
+    let mut chosen = None;
+    for reserved in [36u16, 0u16] {
+        for (cw, ch) in candidates {
+            let board_w = cw * size + 8;
+            let board_h = ch * size + 3;
+            if board_h <= area.height && area.width >= board_w + reserved {
+                chosen = Some((cw, ch));
+                break;
+            }
+        }
+        if chosen.is_some() {
             break;
         }
     }
-    let (cell_w, cell_h) = chosen;
+    let (cell_w, cell_h) = chosen.unwrap_or((2, 1));
     let board_w = (cell_w * size + 8).min(area.width);
     let panel_w = area.width.saturating_sub(board_w).min(42);
     let total = board_w + panel_w;
@@ -170,27 +177,37 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
     let show_index = app.show_index;
     let ascii = app.ascii;
     let forbid = &snapshot.forbid;
+    // A full grid needs a row for the vertical connectors.
+    let grid_lines = cell_h >= 2;
 
-    let buf = frame.buffer_mut();
-    // board background over the grid and its coordinate margins
-    for yy in y0..y0 + u16::from(size) * cell_h {
-        for xx in inner.x..inner.x + inner.width {
-            buf[(xx, yy)].set_bg(BOARD_BG);
+    let (black, white, star, empty) = if ascii {
+        if grid_lines {
+            ('X', 'O', '*', '+')
+        } else {
+            ('X', 'O', '+', '.')
         }
+    } else if grid_lines {
+        ('●', '○', '•', '┼')
+    } else {
+        ('●', '○', '•', '·')
+    };
+    let (hline, vline) = if ascii { ('-', '|') } else { ('─', '│') };
+    let line_style = Style::new().fg(Color::DarkGray).bg(BOARD_BG);
+
+    struct CellView {
+        style: Style,
+        glyph: char,
+        ann: char,
+        ann_style: Style,
     }
+
+    let mut views: Vec<CellView> = Vec::with_capacity(usize::from(size) * usize::from(size));
     for y in 0..size {
         for x in 0..size {
             let coord = Coord::new(x, y);
-            let cx = x0 + u16::from(x) * cell_w;
-            let cy = y0 + u16::from(y) * cell_h;
             let stone = app.game.color_at(coord).ok().flatten();
 
-            let (black, white, star, empty) = if ascii {
-                ('X', 'O', '+', '.')
-            } else {
-                ('●', '○', '•', '·')
-            };
-            let (glyph, mut fg) = match stone {
+            let (mut glyph, mut fg) = match stone {
                 Some(StoneColor::Black) => (black, Color::Gray),
                 Some(StoneColor::White) => (white, Color::White),
                 None => {
@@ -205,21 +222,29 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
                 fg = Color::LightRed;
             }
 
+            // Markers (best move / forbid / PV preview) sit on the intersection
+            // itself, so they read like ghost stones; move numbers sit next to
+            // the stone so they never hide it.
             let mut ann = ' ';
             let mut ann_fg = Color::DarkGray;
             if let Some(idx) = preview.iter().position(|c| *c == coord) {
-                ann = move_glyph(idx + 1);
-                ann_fg = if idx == 0 {
-                    Color::LightRed
+                if stone.is_none() {
+                    glyph = move_glyph(idx + 1);
+                    fg = if idx == 0 {
+                        Color::LightRed
+                    } else {
+                        Color::LightBlue
+                    };
                 } else {
-                    Color::LightBlue
-                };
-            } else if forbid.contains(&coord) {
-                ann = '×';
-                ann_fg = Color::LightRed;
+                    ann = move_glyph(idx + 1);
+                    ann_fg = Color::LightBlue;
+                }
+            } else if forbid.contains(&coord) && stone.is_none() {
+                glyph = if ascii { 'x' } else { '×' };
+                fg = Color::LightRed;
             } else if best == Some(coord) && stone.is_none() {
-                ann = '*';
-                ann_fg = Color::LightRed;
+                glyph = '*';
+                fg = Color::LightRed;
             } else if show_index {
                 if let Some(n) = move_no.get(&coord) {
                     ann = move_glyph(*n);
@@ -240,30 +265,88 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
             if coord == cursor {
                 style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
             }
-
-            // paint the whole cell so the win highlight and the cursor cover
-            // the padding as well
-            for dy in 0..cell_h {
-                for dx in 0..cell_w {
-                    let cell = &mut buf[(cx + dx, cy + dy)];
-                    cell.set_symbol(" ");
-                    cell.set_style(style);
-                }
-            }
-
-            let gx = cx + (cell_w - 1) / 2;
-            let gy = cy + (cell_h - 1) / 2;
-            let c0 = &mut buf[(gx, gy)];
-            c0.set_symbol(&glyph.to_string());
-            c0.set_style(style);
-
-            let c1 = &mut buf[(gx + 1, gy)];
-            c1.set_symbol(&ann.to_string());
             let mut ann_style = style;
             if ann != ' ' {
                 ann_style = ann_style.fg(ann_fg);
             }
-            c1.set_style(ann_style);
+            views.push(CellView {
+                style,
+                glyph,
+                ann,
+                ann_style,
+            });
+        }
+    }
+
+    let buf = frame.buffer_mut();
+
+    // board background over the grid and its coordinate margins
+    for yy in y0..y0 + u16::from(size) * cell_h {
+        for xx in inner.x..inner.x + inner.width {
+            buf[(xx, yy)].set_bg(BOARD_BG);
+        }
+    }
+
+    // pass 1: cell backgrounds (win highlight / cursor)
+    for y in 0..size {
+        for x in 0..size {
+            let cx = x0 + u16::from(x) * cell_w;
+            let cy = y0 + u16::from(y) * cell_h;
+            let view = &views[usize::from(y) * usize::from(size) + usize::from(x)];
+            for dy in 0..cell_h {
+                for dx in 0..cell_w {
+                    let cell = &mut buf[(cx + dx, cy + dy)];
+                    cell.set_symbol(" ");
+                    cell.set_style(view.style);
+                }
+            }
+        }
+    }
+
+    // pass 2: grid lines (only when a connector row exists)
+    if grid_lines {
+        for y in 0..size {
+            for x in 0..size {
+                let cx = x0 + u16::from(x) * cell_w;
+                let cy = y0 + u16::from(y) * cell_h;
+                let gx = cx + (cell_w - 1) / 2;
+                let gy = cy + (cell_h - 1) / 2;
+                if x + 1 < size {
+                    for dx in 1..cell_w {
+                        let cell = &mut buf[(gx + dx, gy)];
+                        cell.set_symbol(&hline.to_string());
+                        cell.set_style(line_style);
+                    }
+                }
+                if y + 1 < size {
+                    for dy in 1..cell_h {
+                        let cell = &mut buf[(gx, gy + dy)];
+                        cell.set_symbol(&vline.to_string());
+                        cell.set_style(line_style);
+                    }
+                }
+            }
+        }
+    }
+
+    // pass 3: stones / intersections and their annotations
+    for y in 0..size {
+        for x in 0..size {
+            let cx = x0 + u16::from(x) * cell_w;
+            let cy = y0 + u16::from(y) * cell_h;
+            let gx = cx + (cell_w - 1) / 2;
+            let gy = cy + (cell_h - 1) / 2;
+            let view = &views[usize::from(y) * usize::from(size) + usize::from(x)];
+
+            let c0 = &mut buf[(gx, gy)];
+            c0.set_symbol(&view.glyph.to_string());
+            c0.set_style(view.style);
+
+            if view.ann != ' ' {
+                let c1 = &mut buf[(gx + 1, gy)];
+                c1.set_symbol(&view.ann.to_string());
+                c1.set_style(view.ann_style);
+            }
         }
     }
 

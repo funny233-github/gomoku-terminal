@@ -116,10 +116,16 @@ cargo run --release -p gomocalc-tui -- \
   --threads 8 --time-ms 5000 --multipv 3
 ```
 
-Board on the left (coordinates on both sides, star points, optional move numbers,
-last move in red, winning line highlighted), analysis panel on the right: depth /
-eval / win rate / nodes / speed / time, the MultiPV table, the best line, the
-position code and a black-win-rate sparkline.
+Board on the left (grid lines, coordinates on both sides, star points, optional
+move numbers, last move in red, winning line highlighted), analysis panel on the
+right: depth / eval / win rate / nodes / speed / time, the MultiPV table, the
+best line, the position code and a black-win-rate sparkline.
+
+The board scales with the terminal: cells are 4×2, 3×2, 2×2 or 2×1 characters,
+picking the largest size that still leaves room for the analysis panel. A real
+grid (`┼───┼` / `│`) is drawn whenever the cell height is 2, which needs at
+least **36 terminal rows** for a 15×15 board (`2*size + 3` board rows plus the
+header and status line); shorter terminals fall back to the dot layout.
 
 Mouse is enabled by default: **left click plays**, right click only moves the
 cursor, the wheel switches PV. Press `M` to release the mouse when you need
@@ -148,9 +154,9 @@ terminal text selection (`y` copies the position code through OSC 52).
 | `q` / `Ctrl-C` | quit |
 
 Analysis starts automatically after each move; pass `--no-auto` to disable that.
-`--no-mouse` starts with mouse capture off. `--ascii` draws the board with
-`X/O/+/·` instead of `●○•·` for terminals that render ambiguous-width glyphs
-as double width.
+`--no-mouse` starts with mouse capture off. `--ascii` switches the board to
+`X/O`, `+` intersections, `-`/`|` lines and `.` dots, for terminals that render
+ambiguous-width glyphs as double width.
 
 ## Options
 
