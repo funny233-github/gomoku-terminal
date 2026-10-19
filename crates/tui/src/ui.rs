@@ -249,9 +249,8 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
                 glyph = if ascii { 'x' } else { '×' };
                 fg = Color::LightRed;
             } else if best == Some(coord) && stone.is_none() {
-                // A green dot on a tinted cell, rather than a footnote star.
-                glyph = if ascii { '*' } else { '•' };
-                fg = Color::LightGreen;
+                // No dot and no tinted cell: only the value label is drawn,
+                // and only when the user asked for one.
                 best_here = true;
             } else if show_index {
                 if let Some(n) = move_no.get(&coord) {
@@ -264,11 +263,7 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
                 }
             }
 
-            let mut style = Style::new().fg(fg).bg(if best_here {
-                Color::Rgb(26, 64, 44)
-            } else {
-                BOARD_BG
-            });
+            let mut style = Style::new().fg(fg).bg(BOARD_BG);
             if let Some((a, b)) = win {
                 if on_segment(coord, a, b) {
                     style = style.bg(Color::Rgb(32, 52, 82));
@@ -359,9 +354,7 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
             if view.is_best {
                 if let Some(label) = &best_label {
                     let len = label.chars().count() as u16;
-                    let style = Style::new()
-                        .fg(Color::LightGreen)
-                        .bg(Color::Rgb(26, 64, 44));
+                    let style = Style::new().fg(Color::LightGreen).bg(BOARD_BG);
                     // Right of the dot when it fits, otherwise a small plate on
                     // the connector row below it.
                     let pos = if len + 1 <= cell_w {
