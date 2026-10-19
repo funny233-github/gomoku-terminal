@@ -249,8 +249,10 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
                 glyph = if ascii { 'x' } else { '×' };
                 fg = Color::LightRed;
             } else if best == Some(coord) && stone.is_none() {
-                // No dot and no tinted cell: only the value label is drawn,
-                // and only when the user asked for one.
+                // Green dot marks the point, the label next to it carries the
+                // value. No tinted cell.
+                glyph = if ascii { '*' } else { '•' };
+                fg = Color::LightGreen;
                 best_here = true;
             } else if show_index {
                 if let Some(n) = move_no.get(&coord) {
@@ -1027,7 +1029,6 @@ mod tests {
         let mut app = test_app("dump");
         app.show_index = true;
         app.preview = false;
-        app.eval_display = EvalDisplay::Score;
         println!("=== 100x34 ===");
         println!("{}", draw_sized(&mut app, 100, 34));
         println!("=== 120x40 ===");
