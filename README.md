@@ -1,20 +1,22 @@
 # Gomoku Terminal
 
 TUI for Gomoku/Renju analysis, backed by the [Rapfi](https://github.com/dhbloo/rapfi) engine.
-This repository currently contains the **backend** (engine session + protocol + game state)
-and a CLI used to drive and verify it. The TUI will be added as a separate crate and link
-the backend in-process.
+
+Three crates: the backend (`gomocalc-core`), a CLI used to drive and verify it
+(`gomocalc-ctl`), and the terminal UI (`gomocalc-tui`). The TUI links the backend
+in-process; there is no daemon or IPC layer.
 
 ## Layout
 
 ```
 crates/core/     gomocalc-core  engine process, protocol, analysis, game state
 crates/ctl/      gomocalc-ctl   CLI: `best`, `repl`, `about`
+crates/tui/      gomocalc-tui   terminal UI (ratatui + crossterm)
 ```
 
 `core` has no UI and no async runtime: one engine child process, one reader thread,
-`std::sync::mpsc` for events. The TUI will call `Engine::try_recv` / `Analysis::feed`
-from its event loop.
+`std::sync::mpsc` for events. The TUI links `core` directly and drives it from its
+event loop (`Engine::try_recv` / `Analysis::feed`); there is no IPC layer.
 
 ## Engine requirements
 
@@ -106,6 +108,50 @@ gomocalc-ctl repl --engine ./rapfi --config ./config.toml --time-ms 5000
 Typical game against an opponent: start with `b` (black's first move is applied),
 type the opponent's reply, press Enter, repeat.
 
+### TUI
+
+```bash
+cargo run --release -p gomocalc-tui -- \
+  --engine engine/rapfi --config engine/config.toml \
+  --threads 8 --time-ms 5000 --multipv 3
+```
+
+Board on the left (coordinates on both sides, star points, optional move numbers,
+last move in red, winning line highlighted), analysis panel on the right: depth /
+eval / win rate / nodes / speed / time, the MultiPV table, the best line, the
+position code and a black-win-rate sparkline.
+
+Mouse is enabled by default: **left click plays**, right click only moves the
+cursor, the wheel switches PV. Press `M` to release the mouse when you need
+terminal text selection (`y` copies the position code through OSC 52).
+
+| Key | Action |
+|---|---|
+| `hjkl` / arrows | move cursor |
+| `Enter` / `Space` / left click | play |
+| `a` | analyse current position |
+| `s` | stop analysis |
+| `u` | undo |
+| `n` | new game (keeps settings) |
+| `r` / `f` / `v` | rotate 90° / flip horizontally / flip vertically |
+| `d` | forbidden points (Renju) |
+| `i` | toggle move numbers |
+| `b` | follow the best move with the cursor |
+| `[` `]` / wheel | select PV |
+| `Tab` | preview the selected PV on the board |
+| `m` | cycle MultiPV (1/2/3/5/10) |
+| `t` / `T` | halve / double thinking time |
+| `y` | copy position code (OSC 52) |
+| `M` | toggle mouse capture |
+| `F2` / `,` | settings |
+| `?` / `F1` | help |
+| `q` / `Ctrl-C` | quit |
+
+Analysis starts automatically after each move; pass `--no-auto` to disable that.
+`--no-mouse` starts with mouse capture off. `--ascii` draws the board with
+`X/O/+/·` instead of `●○•·` for terminals that render ambiguous-width glyphs
+as double width.
+
 ## Options
 
 | Flag | Default | Engine command |
@@ -149,6 +195,8 @@ cargo test
   protocol line parsing, PV aggregation and eval parsing
 * `tests/fake_engine.rs`: spawns a shell script as a fake engine and checks the whole
   process pipe, including coord conversion
+* TUI: grid hit-testing, keyboard/mouse state flow against a fake engine, and headless
+  renders with ratatui's `TestBackend` (board, panel, help and settings overlays)
 
 ## Environment notes
 

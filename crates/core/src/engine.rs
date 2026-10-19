@@ -205,8 +205,8 @@ impl Engine {
         }
     }
 
-    /// Send `INFO`, `START` and `INFO TIME_LEFT` for a new game.
-    pub fn configure(&mut self, opts: &SearchOptions) -> Result<()> {
+    /// Send the live `INFO` options (no restart, no board reset).
+    pub fn apply_options(&mut self, opts: &SearchOptions) -> Result<()> {
         self.send(&format!("INFO RULE {}", opts.rule.id()))?;
         if opts.threads > 0 {
             self.send(&format!("INFO THREAD_NUM {}", opts.threads))?;
@@ -221,8 +221,14 @@ impl Engine {
         self.send(&format!("INFO PONDERING {}", u8::from(opts.ponder)))?;
         self.send(&format!("INFO SWAPABLE {}", u8::from(opts.swapable)))?;
         self.send(&format!("INFO HASH_SIZE {}", opts.hash_mb * 1024))?;
-        self.send(&format!("START {}", self.size()))?;
         self.send(&format!("INFO TIME_LEFT {}", opts.time_left_ms.max(1)))?;
+        Ok(())
+    }
+
+    /// Send `INFO` options and `START` (loads the config and resets the engine board).
+    pub fn configure(&mut self, opts: &SearchOptions) -> Result<()> {
+        self.apply_options(opts)?;
+        self.send(&format!("START {}", self.size()))?;
         Ok(())
     }
 

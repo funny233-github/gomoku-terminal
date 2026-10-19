@@ -1,0 +1,872 @@
+//! Rendering: header, board, analysis panel, footer, overlays.
+
+use std::collections::HashMap;
+
+use gomocalc_core::{Color as StoneColor, Coord, Rule};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Cell, Clear, Gauge, Paragraph, Row, Sparkline, Table, Wrap};
+use ratatui::Frame;
+
+use crate::app::{App, GridGeom, Overlay, SETTING_ROWS};
+
+const DIM: Style = Style::new().fg(Color::DarkGray);
+const ACCENT: Style = Style::new().fg(Color::Cyan);
+const WARN: Style = Style::new().fg(Color::LightRed);
+
+pub fn render(frame: &mut Frame, app: &mut App) {
+    let area = frame.area();
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(2),
+    ])
+    .split(area);
+
+    render_header(frame, rows[0], app);
+    render_main(frame, rows[1], app);
+    render_footer(frame, rows[2], app);
+
+    match app.overlay {
+        Overlay::Help => render_help(frame, area),
+        Overlay::Settings => render_settings(frame, area, app),
+        Overlay::None => {}
+    }
+    if let Some(error) = app.error.clone() {
+        render_error(frame, area, &error);
+    }
+}
+
+fn render_header(frame: &mut Frame, area: Rect, app: &App) {
+    let side = match app.game.winner() {
+        Some(StoneColor::Black) => "黑胜",
+        Some(StoneColor::White) => "白胜",
+        None => match app.game.side_to_move() {
+            StoneColor::Black => "黑方行棋",
+            StoneColor::White => "白方行棋",
+        },
+    };
+    let right = format!(
+        "{} | {} | {}×{} | {} ",
+        short_version(&app.about),
+        rule_label(app.opts.rule),
+        app.game.size(),
+        app.game.size(),
+        side
+    );
+    let right_w = (display_width(&right) as u16).min(area.width);
+    let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(right_w)]).split(area);
+
+    let left = Line::from(vec![
+        Span::styled(
+            " 五子棋计算器",
+            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" · Gomoku Terminal", DIM),
+    ]);
+    frame.render_widget(Paragraph::new(left), cols[0]);
+    frame.render_widget(
+        Paragraph::new(Span::styled(right, DIM)).alignment(Alignment::Right),
+        cols[1],
+    );
+}
+
+fn render_main(frame: &mut Frame, area: Rect, app: &mut App) {
+    let size = u16::from(app.game.size());
+    let board_w = size * 2 + 8;
+    if area.width < board_w + 18 {
+        draw_board(frame, area, app);
+        return;
+    }
+    let cols =
+        Layout::horizontal([Constraint::Length(board_w), Constraint::Fill(1)]).split(area);
+    draw_board(frame, cols[0], app);
+    draw_panel(frame, cols[1], app);
+}
+
+// ------------------------------------------------------------------- board
+
+fn star_points(size: u8) -> Vec<u8> {
+    let s = i32::from(size);
+    let mut points = if s >= 9 {
+        vec![3u8, (s / 2) as u8, (s - 4) as u8]
+    } else {
+        vec![(s / 2) as u8]
+    };
+    points.sort_unstable();
+    points.dedup();
+    points
+}
+
+fn draw_board(frame: &mut Frame, area: Rect, app: &mut App) {
+    let size = app.game.size();
+    let title = format!(" 棋盘 · {}×{} ", size, size);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(DIM)
+        .title(Span::styled(title, Style::new().fg(Color::Gray)));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let need_w = u16::from(size) * 2 + 3;
+    let need_h = u16::from(size) + 1;
+    if inner.width < need_w || inner.height < need_h {
+        frame.render_widget(
+            Paragraph::new("终端太小，无法显示棋盘").style(WARN),
+            inner,
+        );
+        app.grid = GridGeom::default();
+        return;
+    }
+
+    let x0 = inner.x + 3;
+    let y0 = inner.y;
+    app.grid = GridGeom { x0, y0, size };
+
+    let snapshot = app.analysis.snapshot();
+    let best = snapshot
+        .best_marker
+        .or_else(|| app.last_result.as_ref().and_then(|r| r.best));
+    let preview = app.preview_line();
+    let mut move_no: HashMap<Coord, usize> = HashMap::new();
+    for (i, coord) in app.game.moves().iter().enumerate() {
+        move_no.insert(*coord, i + 1);
+    }
+    let last = app.game.last_move();
+    let win = app.game.win_line();
+    let stars = star_points(size);
+    let cursor = app.cursor;
+    let show_index = app.show_index;
+    let forbid = &snapshot.forbid;
+
+    let buf = frame.buffer_mut();
+    for y in 0..size {
+        for x in 0..size {
+            let coord = Coord::new(x, y);
+            let cx = x0 + u16::from(x) * 2;
+            let cy = y0 + u16::from(y);
+            let stone = app.game.color_at(coord).ok().flatten();
+
+            let (black, white, star, empty) = if app.ascii {
+                ('X', 'O', '+', '.')
+            } else {
+                ('●', '○', '•', '·')
+            };
+            let (glyph, mut fg) = match stone {
+                Some(StoneColor::Black) => (black, Color::Gray),
+                Some(StoneColor::White) => (white, Color::White),
+                None => {
+                    if stars.contains(&x) && stars.contains(&y) {
+                        (star, Color::Gray)
+                    } else {
+                        (empty, Color::DarkGray)
+                    }
+                }
+            };
+            if stone.is_some() && last == Some(coord) {
+                fg = Color::LightRed;
+            }
+
+            let mut ann = ' ';
+            let mut ann_fg = Color::DarkGray;
+            if let Some(idx) = preview.iter().position(|c| *c == coord) {
+                ann = move_glyph(idx + 1);
+                ann_fg = if idx == 0 {
+                    Color::LightRed
+                } else {
+                    Color::LightBlue
+                };
+            } else if forbid.contains(&coord) {
+                ann = '×';
+                ann_fg = Color::LightRed;
+            } else if best == Some(coord) && stone.is_none() {
+                ann = '*';
+                ann_fg = Color::LightRed;
+            } else if show_index {
+                if let Some(n) = move_no.get(&coord) {
+                    ann = move_glyph(*n);
+                    ann_fg = if last == Some(coord) {
+                        Color::LightRed
+                    } else {
+                        Color::Gray
+                    };
+                }
+            }
+
+            let mut style = Style::new().fg(fg);
+            if let Some((a, b)) = win {
+                if on_segment(coord, a, b) {
+                    style = style.bg(Color::Rgb(32, 52, 82));
+                }
+            }
+            if coord == cursor {
+                style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
+            }
+
+            let c0 = &mut buf[(cx, cy)];
+            c0.set_symbol(&glyph.to_string());
+            c0.set_style(style);
+
+            let c1 = &mut buf[(cx + 1, cy)];
+            c1.set_symbol(&ann.to_string());
+            let mut ann_style = style;
+            if ann != ' ' {
+                ann_style = ann_style.fg(ann_fg);
+            }
+            c1.set_style(ann_style);
+        }
+    }
+
+    // rank labels (left and right) and file labels (bottom)
+    for y in 0..size {
+        let label = format!("{:>2}", u32::from(size) - u32::from(y));
+        let cy = y0 + u16::from(y);
+        buf.set_string(inner.x, cy, &label, DIM);
+        let right = x0 + u16::from(size) * 2 + 1;
+        if right + 1 < inner.x + inner.width {
+            buf.set_string(right, cy, &label, DIM);
+        }
+    }
+    let fy = y0 + u16::from(size);
+    for x in 0..size {
+        let label = format!("{}", (b'A' + x) as char);
+        buf.set_string(x0 + u16::from(x) * 2, fy, &label, DIM);
+    }
+}
+
+fn on_segment(c: Coord, a: Coord, b: Coord) -> bool {
+    let cross = (i32::from(c.y) - i32::from(a.y)) * (i32::from(b.x) - i32::from(a.x))
+        - (i32::from(c.x) - i32::from(a.x)) * (i32::from(b.y) - i32::from(a.y));
+    if cross != 0 {
+        return false;
+    }
+    let within = |v: u8, l: u8, h: u8| v >= l.min(h) && v <= l.max(h);
+    within(c.x, a.x, b.x) && within(c.y, a.y, b.y)
+}
+
+/// 1..=9 then a..z for move indices.
+fn move_glyph(n: usize) -> char {
+    match n {
+        1..=9 => (b'0' + n as u8) as char,
+        10..=35 => (b'a' + (n - 10) as u8) as char,
+        36..=61 => (b'A' + (n - 36) as u8) as char,
+        _ => '+',
+    }
+}
+
+// ------------------------------------------------------------------- panel
+
+fn draw_panel(frame: &mut Frame, area: Rect, app: &App) {
+    let title = if app.thinking {
+        format!(" 分析 · 思考中 {} ", spinner(app.spinner))
+    } else {
+        " 分析 ".to_string()
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(DIM)
+        .title(Span::styled(title, Style::new().fg(Color::Gray)));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width < 18 || inner.height < 8 {
+        return;
+    }
+
+    let snapshot = app.analysis.snapshot();
+    let shown = snapshot
+        .pvs
+        .iter()
+        .find(|pv| pv.rank == app.selected_pv)
+        .or_else(|| snapshot.pvs.first());
+
+    let table_h = (snapshot.pvs.len().clamp(1, 8) as u16) + 2;
+    let rows = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Length(table_h),
+        Constraint::Fill(1),
+        Constraint::Length(3),
+        Constraint::Length(3),
+    ])
+    .split(inner);
+
+    // summary
+    let depth = shown.and_then(|p| p.depth);
+    let eval = shown.and_then(|p| p.eval.as_ref());
+    let winrate = shown.and_then(|p| p.winrate);
+    let nodes = shown.and_then(|p| p.nodes).unwrap_or(snapshot.total_nodes);
+    let speed = if snapshot.speed > 0 {
+        Some(snapshot.speed)
+    } else {
+        None
+    };
+    let time = if snapshot.total_time_ms > 0 {
+        Some(snapshot.total_time_ms)
+    } else {
+        None
+    };
+    let line1 = Line::from(vec![
+        kv("深度 ", depth.map(|d| d.to_string()).unwrap_or_else(|| "-".into())),
+        kv("评估 ", eval.map(|e| e.raw().to_string()).unwrap_or_else(|| "-".into())),
+        kv(
+            "胜率 ",
+            winrate
+                .map(|w| format!("{:.1}%", w * 100.0))
+                .unwrap_or_else(|| "-".into()),
+        ),
+    ]);
+    let line2 = Line::from(vec![
+        kv("节点 ", format_count(nodes)),
+        kv("速度 ", speed.map(format_speed).unwrap_or_else(|| "-".into())),
+        kv(
+            "用时 ",
+            time.map(|t| format!("{:.1}s", t as f64 / 1000.0))
+                .unwrap_or_else(|| "-".into()),
+        ),
+    ]);
+    frame.render_widget(Paragraph::new(vec![line1, line2]), rows[0]);
+
+    // multi-PV table
+    let header = Row::new(vec!["#", "深度", "评估", "胜率", "节点"]).style(DIM);
+    let body: Vec<Row> = snapshot
+        .pvs
+        .iter()
+        .map(|pv| {
+            let selected = pv.rank == app.selected_pv;
+            let style = if selected {
+                Style::new().bg(Color::Rgb(40, 44, 52))
+            } else {
+                Style::new()
+            };
+            Row::new(vec![
+                Cell::from(format!("{}", pv.rank + 1)),
+                Cell::from(
+                    pv.depth
+                        .map(|d| d.to_string())
+                        .unwrap_or_else(|| "-".into()),
+                ),
+                Cell::from(
+                    pv.eval
+                        .as_ref()
+                        .map(|e| e.raw().to_string())
+                        .unwrap_or_else(|| "-".into()),
+                ),
+                Cell::from(
+                    pv.winrate
+                        .map(|w| format!("{:.1}%", w * 100.0))
+                        .unwrap_or_else(|| "-".into()),
+                ),
+                Cell::from(
+                    pv.nodes
+                        .map(format_count)
+                        .unwrap_or_else(|| "-".into()),
+                ),
+            ])
+            .style(style)
+        })
+        .collect();
+    let table = Table::new(
+        body,
+        [
+            Constraint::Length(2),
+            Constraint::Length(4),
+            Constraint::Length(8),
+            Constraint::Length(7),
+            Constraint::Fill(1),
+        ],
+    )
+    .header(header)
+    .column_spacing(1);
+    frame.render_widget(table, rows[1]);
+
+    // best line of the selected PV
+    let line_text = shown
+        .map(|pv| {
+            pv.line
+                .iter()
+                .map(|c| c.notation(app.game.size()))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    let bestline = Paragraph::new(vec![
+        Line::from(Span::styled("路线", DIM)),
+        Line::from(Span::styled(line_text, Style::new().fg(Color::LightBlue))),
+    ])
+    .wrap(Wrap { trim: true });
+    frame.render_widget(bestline, rows[2]);
+
+    // position code
+    let position = app.game.position_string();
+    let position = if position.is_empty() {
+        "—".to_string()
+    } else {
+        position
+    };
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(vec![
+                Span::styled("局面代码 ", DIM),
+                Span::styled(position, ACCENT),
+            ]),
+            Line::from(Span::styled("y 复制（OSC52）", DIM)),
+        ]),
+        rows[3],
+    );
+
+    // eval history
+    let chart = Layout::vertical([Constraint::Length(1), Constraint::Length(2)]).split(rows[4]);
+    frame.render_widget(
+        Paragraph::new(Span::styled("评估曲线 · 黑胜率", DIM)),
+        chart[0],
+    );
+    let sparkline = Sparkline::default()
+        .data(app.history.as_slice())
+        .max(100)
+        .style(Style::new().fg(Color::Green));
+    frame.render_widget(sparkline, chart[1]);
+}
+
+fn kv(label: &'static str, value: String) -> Span<'static> {
+    Span::styled(
+        format!("{label}{value}   "),
+        Style::new().fg(Color::Gray),
+    )
+}
+
+// ------------------------------------------------------------------ footer
+
+fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
+    let rows = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).split(area);
+    let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(34)]).split(rows[0]);
+
+    let (text, style) = if let Some((message, _)) = &app.status {
+        (message.clone(), Style::new().fg(Color::Yellow))
+    } else if let Some(error) = &app.error {
+        (error.clone(), WARN)
+    } else if app.game.is_over() {
+        let who = match app.game.winner() {
+            Some(StoneColor::Black) => "黑胜",
+            Some(StoneColor::White) => "白胜",
+            None => "结束",
+        };
+        (format!("{who} · 按 n 开新局"), Style::new().fg(Color::LightGreen))
+    } else {
+        let who = match app.game.side_to_move() {
+            StoneColor::Black => "黑方行棋",
+            StoneColor::White => "白方行棋",
+        };
+        (who.to_string(), Style::new().fg(Color::Gray))
+    };
+    frame.render_widget(Paragraph::new(Span::styled(text, style)), cols[0]);
+
+    if app.thinking {
+        let elapsed = app.elapsed_ms() as f64 / 1000.0;
+        let budget = app.opts.time_ms.max(1) as f64 / 1000.0;
+        let ratio = (elapsed / budget).clamp(0.0, 1.0);
+        let gauge = Gauge::default()
+            .ratio(ratio)
+            .label(format!(" {elapsed:.1}s / {budget:.1}s "))
+            .gauge_style(Style::new().fg(Color::Cyan));
+        frame.render_widget(gauge, cols[1]);
+    } else if let Some(result) = &app.last_result {
+        let best = result
+            .best
+            .map(|c| c.notation(app.game.size()))
+            .unwrap_or_else(|| "-".into());
+        frame.render_widget(
+            Paragraph::new(Span::styled(format!("最佳 {best} "), DIM)).alignment(Alignment::Right),
+            cols[1],
+        );
+    }
+
+    let hints = Line::from(vec![
+        Span::styled("hjkl/方向", ACCENT),
+        Span::styled(" 移动  ", DIM),
+        Span::styled("Enter/左键", ACCENT),
+        Span::styled(" 落子  ", DIM),
+        Span::styled("a", ACCENT),
+        Span::styled(" 分析  ", DIM),
+        Span::styled("s", ACCENT),
+        Span::styled(" 停止  ", DIM),
+        Span::styled("u", ACCENT),
+        Span::styled(" 悔棋  ", DIM),
+        Span::styled("n", ACCENT),
+        Span::styled(" 新局  ", DIM),
+        Span::styled("[/]", ACCENT),
+        Span::styled(" PV  ", DIM),
+        Span::styled("Tab", ACCENT),
+        Span::styled(" 预览  ", DIM),
+        Span::styled("? ", ACCENT),
+        Span::styled("帮助  ", DIM),
+        Span::styled("q", ACCENT),
+        Span::styled(" 退出", DIM),
+    ]);
+    frame.render_widget(Paragraph::new(hints), rows[1]);
+}
+
+// ---------------------------------------------------------------- overlays
+
+fn centered(area: Rect, percent_x: u16, height: u16) -> Rect {
+    let width = (area.width * percent_x / 100).max(20).min(area.width);
+    let height = height.min(area.height);
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    }
+}
+
+const HELP: &[(&str, &str)] = &[
+    ("hjkl / 方向键", "移动光标"),
+    ("Enter / 空格 / 鼠标左键", "落子"),
+    ("鼠标右键", "只移动光标"),
+    ("a", "分析当前局面"),
+    ("s", "停止分析"),
+    ("u", "悔棋"),
+    ("n", "新局（保留设置）"),
+    ("r / f / v", "旋转 90° / 左右翻转 / 上下翻转"),
+    ("d", "显示禁手点（连珠规则）"),
+    ("i", "显示手数"),
+    ("b", "分析完成后光标是否跳到最佳点"),
+    ("[ / ] / 滚轮", "选择第几路 PV"),
+    ("Tab", "在棋盘上预览所选 PV"),
+    ("m", "切换 MultiPV (1/2/3/5/10)"),
+    ("t / T", "思考时间减半 / 加倍"),
+    ("y", "复制局面代码（OSC52）"),
+    ("M", "开关鼠标（关闭后可选中文本）"),
+    ("F2 / ,", "设置"),
+    ("? / F1", "本帮助"),
+    ("q / Ctrl-C", "退出"),
+];
+
+fn render_help(frame: &mut Frame, area: Rect) {
+    let rect = centered(area, 60, (HELP.len() as u16) + 4);
+    frame.render_widget(Clear, rect);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::new().fg(Color::Cyan))
+        .title(" 快捷键 ");
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    let lines: Vec<Line> = HELP
+        .iter()
+        .map(|(key, desc)| {
+            Line::from(vec![
+                Span::styled(format!("{key:<26}"), Style::new().fg(Color::Cyan)),
+                Span::styled(*desc, Style::new().fg(Color::Gray)),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_settings(frame: &mut Frame, area: Rect, app: &App) {
+    let rect = centered(area, 52, (SETTING_ROWS as u16) + 5);
+    frame.render_widget(Clear, rect);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::new().fg(Color::Cyan))
+        .title(" 设置 · Enter 应用 / Esc 取消 ");
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    let values = [
+        rule_label(app.opts.rule).to_string(),
+        app.settings_size_value.to_string(),
+        format!("{:.1}s", app.opts.time_ms as f64 / 1000.0),
+        app.opts.multipv.to_string(),
+        if app.opts.threads == 0 {
+            "自动".to_string()
+        } else {
+            app.opts.threads.to_string()
+        },
+        format!("{}%", app.opts.strength),
+        format!("{} MB", app.opts.hash_mb),
+        on_off(app.opts.ponder),
+        on_off(app.auto_analyze),
+    ];
+    let labels = [
+        "规则",
+        "棋盘尺寸",
+        "思考时间",
+        "MultiPV",
+        "线程数",
+        "棋力",
+        "置换表",
+        "后台思考",
+        "自动分析",
+    ];
+    let lines: Vec<Line> = labels
+        .iter()
+        .zip(values.iter())
+        .enumerate()
+        .map(|(i, (label, value))| {
+            let style = if i == app.settings_row {
+                Style::new().bg(Color::Rgb(40, 44, 52)).fg(Color::White)
+            } else {
+                Style::new().fg(Color::Gray)
+            };
+            let pad = 12usize.saturating_sub(display_width(label));
+            Line::from(vec![
+                Span::styled(format!(" {label}{} ", " ".repeat(pad)), style),
+                Span::styled(format!("{value:<16}"), style),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_error(frame: &mut Frame, area: Rect, error: &str) {
+    let rect = centered(area, 60, 5);
+    frame.render_widget(Clear, rect);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(WARN)
+        .title(" 错误 ");
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(Span::styled(
+                error.to_string(),
+                Style::new().fg(Color::LightRed),
+            )),
+            Line::from(Span::styled("按任意键关闭", DIM)),
+        ])
+        .wrap(Wrap { trim: true }),
+        inner,
+    );
+}
+
+// ----------------------------------------------------------------- helpers
+
+fn rule_label(rule: Rule) -> &'static str {
+    match rule {
+        Rule::Freestyle => "无禁手",
+        Rule::Standard => "标准",
+        Rule::Renju => "连珠",
+        Rule::Swap1 => "一手交换",
+        Rule::Swap2 => "swap2",
+    }
+}
+
+fn on_off(value: bool) -> String {
+    if value {
+        "开".to_string()
+    } else {
+        "关".to_string()
+    }
+}
+
+fn short_version(about: &str) -> String {
+    if let Some(index) = about.find("version=\"") {
+        let rest = &about[index + 9..];
+        let version = rest.split(' ').next().unwrap_or(rest);
+        format!("Rapfi {version}")
+    } else {
+        "Rapfi".to_string()
+    }
+}
+
+fn format_count(n: u64) -> String {
+    if n >= 1_000_000_000 {
+        format!("{:.2}G", n as f64 / 1e9)
+    } else if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1e6)
+    } else if n >= 1_000 {
+        format!("{:.1}K", n as f64 / 1e3)
+    } else {
+        n.to_string()
+    }
+}
+
+fn format_speed(speed: u64) -> String {
+    format!("{}/s", format_count(speed))
+}
+
+fn spinner(index: usize) -> &'static str {
+    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    FRAMES[index % FRAMES.len()]
+}
+
+/// Display width, treating CJK ideographs and full-width punctuation as 2.
+fn display_width(text: &str) -> usize {
+    text.chars()
+        .map(|c| {
+            let cp = c as u32;
+            let wide = matches!(cp,
+                0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 |
+                0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 |
+                0xFFE0..=0xFFE6 | 0x20000..=0x3FFFD);
+            if wide {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gomocalc_core::protocol::RealtimeKind;
+    use gomocalc_core::{CoordMode, Engine, EngineEvent, Game, Rule, SearchOptions};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    #[test]
+    fn segment_detection() {
+        let a = Coord::new(3, 5);
+        let b = Coord::new(7, 5);
+        assert!(on_segment(Coord::new(5, 5), a, b));
+        assert!(!on_segment(Coord::new(5, 6), a, b));
+        assert!(!on_segment(Coord::new(8, 5), a, b));
+        let d1 = Coord::new(2, 2);
+        let d2 = Coord::new(5, 5);
+        assert!(on_segment(Coord::new(4, 4), d1, d2));
+        assert!(!on_segment(Coord::new(4, 5), d1, d2));
+    }
+
+    #[test]
+    fn move_glyphs() {
+        assert_eq!(move_glyph(1), '1');
+        assert_eq!(move_glyph(9), '9');
+        assert_eq!(move_glyph(10), 'a');
+        assert_eq!(move_glyph(35), 'z');
+        assert_eq!(move_glyph(36), 'A');
+    }
+
+    fn fake_engine(tag: &str) -> Engine {
+        use std::io::Write;
+        use std::process::Command;
+        let path = std::env::temp_dir().join(format!(
+            "gomocalc-tui-fake-{}-{tag}.sh",
+            std::process::id()
+        ));
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.write_all(
+            br#"while IFS= read -r line; do case "$line" in ABOUT*) echo 'name="FakeRapfi", version="0.0"'; ;; esac; done"#,
+        )
+        .unwrap();
+        drop(file);
+        let mut cmd = Command::new("sh");
+        cmd.arg(&path);
+        Engine::spawn(cmd, CoordMode::XFlipY, 15).unwrap()
+    }
+
+    fn test_app(tag: &str) -> App {
+        let mut game = Game::new(15, Rule::Freestyle).unwrap();
+        game.set_moves(&[Coord::new(7, 7), Coord::new(8, 8)]).unwrap();
+        let mut app = App::new(
+            fake_engine(tag),
+            game,
+            SearchOptions::default(),
+            "name=\"FakeRapfi\", version=\"0.0 (test)\"".to_string(),
+            false,
+            false,
+        );
+        app.analysis.begin_search();
+        for event in [
+            EngineEvent::Info { key: "PV".into(), value: "0".into() },
+            EngineEvent::Info { key: "NUMPV".into(), value: "1".into() },
+            EngineEvent::Info { key: "DEPTH".into(), value: "18".into() },
+            EngineEvent::Info { key: "SELDEPTH".into(), value: "22".into() },
+            EngineEvent::Info { key: "EVAL".into(), value: "+M13".into() },
+            EngineEvent::Info { key: "WINRATE".into(), value: "0.99".into() },
+            EngineEvent::Info { key: "TOTALNODES".into(), value: "1200000".into() },
+            EngineEvent::Info { key: "TOTALTIME".into(), value: "1500".into() },
+            EngineEvent::Info { key: "SPEED".into(), value: "800000".into() },
+            EngineEvent::PvLine(vec![Coord::new(6, 6), Coord::new(7, 6), Coord::new(8, 6)]),
+            EngineEvent::Realtime {
+                kind: RealtimeKind::Best,
+                coord: Some(Coord::new(6, 6)),
+            },
+        ] {
+            app.analysis.feed(event);
+        }
+        app
+    }
+
+    fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
+        let mut out = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                out.push_str(buffer[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    fn compact(text: &str) -> String {
+        text.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    fn draw(app: &mut App) -> String {
+        let backend = TestBackend::new(100, 34);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render(frame, app)).unwrap();
+        buffer_text(terminal.backend().buffer())
+    }
+
+    #[test]
+    #[ignore]
+    fn dump_layout() {
+        let mut app = test_app("dump");
+        app.show_index = true;
+        app.preview = true;
+        let text = draw(&mut app);
+        println!("{text}");
+    }
+
+    #[test]
+    fn renders_board_and_panel() {
+        let mut app = test_app("main");
+        let text = draw(&mut app);
+        let flat = compact(&text);
+        assert!(flat.contains("五子棋计算器"), "header missing:\n{text}");
+        assert!(flat.contains("棋盘"), "board title missing");
+        assert!(flat.contains("深度"), "analysis panel missing");
+        assert!(flat.contains("●"), "stones missing");
+        assert!(text.contains("A B C D"), "file labels missing");
+        // the cursor starts in the centre, the click mapping must resolve it
+        let grid = app.grid;
+        assert!(grid.size == 15);
+        assert_eq!(grid.cell_at(grid.x0 + 14, grid.y0 + 7), Some(Coord::new(7, 7)));
+    }
+
+    #[test]
+    fn renders_preview_and_markers() {
+        let mut app = test_app("preview");
+        app.preview = true;
+        app.selected_pv = 0;
+        let text = draw(&mut app);
+        let flat = compact(&text);
+        assert!(flat.contains("路线"), "pv line missing");
+        // PV coords (6,6),(7,6),(8,6) on 15x15 are G9 H9 I9
+        assert!(flat.contains("G9H9"), "notation missing:\n{text}");
+    }
+
+    #[test]
+    fn renders_overlays() {
+        let mut app = test_app("overlay");
+        app.overlay = Overlay::Help;
+        let text = draw(&mut app);
+        assert!(compact(&text).contains("快捷键"), "help overlay missing");
+        app.overlay = Overlay::Settings;
+        let text = draw(&mut app);
+        let flat = compact(&text);
+        assert!(flat.contains("设置"), "settings overlay missing");
+        assert!(flat.contains("规则"), "settings rows missing");
+    }
+
+    #[test]
+    fn version_parsing() {
+        let about = "name=\"Rapfi\", version=\"0.43.02 (clang++ 21.1.2 on Linux)\"";
+        assert_eq!(short_version(about), "Rapfi 0.43.02");
+    }
+}

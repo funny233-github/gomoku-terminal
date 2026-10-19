@@ -198,6 +198,27 @@ impl Analysis {
         &self.forbid
     }
 
+    /// Replace the forbidden-point markers (e.g. after the position changed).
+    pub fn set_forbid(&mut self, points: Vec<Coord>) {
+        self.forbid = points;
+    }
+
+    /// Forget everything, including the forbidden points.
+    pub fn clear(&mut self) {
+        self.pvs.clear();
+        self.cur = None;
+        self.num_pv = 1;
+        self.total_nodes = 0;
+        self.total_time_ms = 0;
+        self.speed = 0;
+        self.best_marker = None;
+        self.lost_markers.clear();
+        self.forbid.clear();
+        self.messages.clear();
+        self.finished = None;
+        self.thinking = false;
+    }
+
     /// Feed one engine event. Returns the result as soon as the best move arrives.
     pub fn feed(&mut self, event: EngineEvent) -> Option<AnalysisResult> {
         match event {

@@ -1,0 +1,16 @@
+[package]
+name = "gomocalc-tui"
+description = "Terminal UI for Gomoku/Renju analysis (ratatui + Rapfi)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "gomocalc-tui"
+path = "src/main.rs"
+
+[dependencies]
+gomocalc-core = { path = "../core" }
+clap = { version = "4", features = ["derive"] }
+ratatui = "0.30"
