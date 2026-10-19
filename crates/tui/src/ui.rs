@@ -14,6 +14,8 @@ use crate::app::{App, GridGeom, Overlay, SETTING_ROWS};
 const DIM: Style = Style::new().fg(Color::DarkGray);
 /// Wood-ish board background, so the board reads as the main surface.
 const BOARD_BG: Color = Color::Rgb(48, 39, 22);
+/// Cursor cell background: a muted slate that works on dark and light themes.
+const CURSOR_BG: Color = Color::Rgb(62, 82, 112);
 const ACCENT: Style = Style::new().fg(Color::Cyan);
 const WARN: Style = Style::new().fg(Color::LightRed);
 
@@ -227,6 +229,7 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
             // the stone so they never hide it.
             let mut ann = ' ';
             let mut ann_fg = Color::DarkGray;
+            let mut best_here = false;
             if let Some(idx) = preview.iter().position(|c| *c == coord) {
                 if stone.is_none() {
                     glyph = move_glyph(idx + 1);
@@ -243,8 +246,10 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
                 glyph = if ascii { 'x' } else { '×' };
                 fg = Color::LightRed;
             } else if best == Some(coord) && stone.is_none() {
-                glyph = '*';
-                fg = Color::LightRed;
+                // A green dot on a tinted cell, rather than a footnote star.
+                glyph = if ascii { '*' } else { '•' };
+                fg = Color::LightGreen;
+                best_here = true;
             } else if show_index {
                 if let Some(n) = move_no.get(&coord) {
                     ann = move_glyph(*n);
@@ -256,14 +261,19 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
                 }
             }
 
-            let mut style = Style::new().fg(fg).bg(BOARD_BG);
+            let mut style = Style::new().fg(fg).bg(if best_here {
+                Color::Rgb(26, 64, 44)
+            } else {
+                BOARD_BG
+            });
             if let Some((a, b)) = win {
                 if on_segment(coord, a, b) {
                     style = style.bg(Color::Rgb(32, 52, 82));
                 }
             }
             if coord == cursor {
-                style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
+                // Soft selection instead of a full reverse-video block.
+                style = style.bg(CURSOR_BG).add_modifier(Modifier::BOLD);
             }
             let mut ann_style = style;
             if ann != ' ' {
@@ -956,7 +966,7 @@ mod tests {
     fn dump_layout() {
         let mut app = test_app("dump");
         app.show_index = true;
-        app.preview = true;
+        app.preview = false;
         println!("=== 100x34 ===");
         println!("{}", draw_sized(&mut app, 100, 34));
         println!("=== 120x40 ===");
