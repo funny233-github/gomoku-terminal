@@ -116,8 +116,9 @@ cargo run --release -p gomocalc-tui -- \
   --threads 8 --time-ms 5000 --multipv 3
 ```
 
-Board on the left (grid lines, coordinates on both sides, star points, optional
-move numbers, last move in red, winning line highlighted), analysis panel on the
+Board on the left (wooden surface, grid lines, coordinates on both sides, star
+points, optional move numbers, last move marked with a red dot, winning line
+highlighted), analysis panel on the
 right: depth / eval / win rate / nodes / speed / time, the MultiPV table, the
 best line, the position code and a black-win-rate sparkline.
 

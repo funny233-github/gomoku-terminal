@@ -12,10 +12,18 @@ use ratatui::Frame;
 use crate::app::{App, EvalDisplay, GridGeom, Overlay, SETTING_ROWS};
 
 const DIM: Style = Style::new().fg(Color::DarkGray);
-/// Wood-ish board background, so the board reads as the main surface.
-const BOARD_BG: Color = Color::Rgb(48, 39, 22);
-/// Cursor cell background: a muted slate that works on dark and light themes.
-const CURSOR_BG: Color = Color::Rgb(62, 82, 112);
+/// Wooden board, like the web version's board.
+const BOARD_BG: Color = Color::Rgb(196, 160, 82);
+const BOARD_LINE: Color = Color::Rgb(104, 80, 34);
+const BOARD_STAR: Color = Color::Rgb(78, 58, 24);
+const BOARD_LABEL: Color = Color::Rgb(88, 66, 28);
+/// Stones: black must look dark on the wooden board, white bright.
+const STONE_BLACK: Color = Color::Rgb(18, 16, 14);
+const STONE_WHITE: Color = Color::Rgb(252, 250, 244);
+const LAST_MOVE: Color = Color::Rgb(190, 30, 30);
+const BEST_MARK: Color = Color::Rgb(0, 110, 50);
+/// Optional cursor highlight (off by default).
+const CURSOR_BG: Color = Color::Rgb(96, 124, 160);
 const ACCENT: Style = Style::new().fg(Color::Cyan);
 const WARN: Style = Style::new().fg(Color::LightRed);
 
@@ -196,7 +204,7 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
         ('●', '○', '•', '·')
     };
     let (hline, vline) = if ascii { ('-', '|') } else { ('─', '│') };
-    let line_style = Style::new().fg(Color::DarkGray).bg(BOARD_BG);
+    let line_style = Style::new().fg(BOARD_LINE).bg(BOARD_BG);
 
     struct CellView {
         style: Style,
@@ -213,33 +221,37 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
             let stone = app.game.color_at(coord).ok().flatten();
 
             let (mut glyph, mut fg) = match stone {
-                Some(StoneColor::Black) => (black, Color::Gray),
-                Some(StoneColor::White) => (white, Color::White),
+                Some(StoneColor::Black) => (black, STONE_BLACK),
+                Some(StoneColor::White) => (white, STONE_WHITE),
                 None => {
                     if stars.contains(&x) && stars.contains(&y) {
-                        (star, Color::Gray)
+                        (star, BOARD_STAR)
                     } else {
-                        (empty, Color::DarkGray)
+                        (empty, BOARD_LINE)
                     }
                 }
             };
-            if stone.is_some() && last == Some(coord) {
-                fg = Color::LightRed;
-            }
+
 
             // Markers (best move / forbid / PV preview) sit on the intersection
             // itself, so they read like ghost stones; move numbers sit next to
             // the stone so they never hide it.
             let mut ann = ' ';
-            let mut ann_fg = Color::DarkGray;
+            let mut ann_fg = BOARD_LINE;
             let mut best_here = false;
+            // Keep the stone's own colour so the sides stay readable; the last
+            // move gets a small red dot (or a red move number) next to it.
+            if stone.is_some() && last == Some(coord) {
+                ann = '•';
+                ann_fg = LAST_MOVE;
+            }
             if let Some(idx) = preview.iter().position(|c| *c == coord) {
                 if stone.is_none() {
                     glyph = move_glyph(idx + 1);
                     fg = if idx == 0 {
-                        Color::LightRed
+                        LAST_MOVE
                     } else {
-                        Color::LightBlue
+                        Color::Rgb(0, 84, 168)
                     };
                 } else {
                     ann = move_glyph(idx + 1);
@@ -247,20 +259,20 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
                 }
             } else if forbid.contains(&coord) && stone.is_none() {
                 glyph = if ascii { 'x' } else { '×' };
-                fg = Color::LightRed;
+                fg = LAST_MOVE;
             } else if best == Some(coord) && stone.is_none() {
                 // Green dot marks the point, the label next to it carries the
                 // value. No tinted cell.
                 glyph = if ascii { '*' } else { '•' };
-                fg = Color::LightGreen;
+                fg = BEST_MARK;
                 best_here = true;
             } else if show_index {
                 if let Some(n) = move_no.get(&coord) {
                     ann = move_glyph(*n);
                     ann_fg = if last == Some(coord) {
-                        Color::LightRed
+                        LAST_MOVE
                     } else {
-                        Color::Gray
+                        Color::Rgb(56, 44, 20)
                     };
                 }
             }
@@ -268,7 +280,7 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
             let mut style = Style::new().fg(fg).bg(BOARD_BG);
             if let Some((a, b)) = win {
                 if on_segment(coord, a, b) {
-                    style = style.bg(Color::Rgb(32, 52, 82));
+                    style = style.bg(Color::Rgb(92, 132, 184));
                 }
             }
             if show_cursor && coord == cursor {
@@ -356,7 +368,7 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
             if view.is_best {
                 if let Some(label) = &best_label {
                     let len = label.chars().count() as u16;
-                    let style = Style::new().fg(Color::LightGreen).bg(BOARD_BG);
+                    let style = Style::new().fg(BEST_MARK).bg(BOARD_BG);
                     // Right of the dot when it fits, otherwise a small plate on
                     // the connector row below it.
                     let pos = if len + 1 <= cell_w {
@@ -388,7 +400,7 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
     for y in 0..size {
         let label = format!("{:>2}", u32::from(size) - u32::from(y));
         let gy = y0 + u16::from(y) * cell_h + (cell_h - 1) / 2;
-        let label_style = Style::new().fg(Color::Gray).bg(BOARD_BG);
+        let label_style = Style::new().fg(BOARD_LABEL).bg(BOARD_BG);
         buf.set_string(inner.x, gy, &label, label_style);
         let right = x0 + u16::from(size) * cell_w + 1;
         if right + 1 < inner.x + inner.width {
@@ -399,7 +411,7 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
     for x in 0..size {
         let label = format!("{}", (b'A' + x) as char);
         let fx = x0 + u16::from(x) * cell_w + (cell_w - 1) / 2;
-        buf.set_string(fx, fy, &label, DIM);
+        buf.set_string(fx, fy, &label, Style::new().fg(BOARD_LABEL));
     }
 }
 
