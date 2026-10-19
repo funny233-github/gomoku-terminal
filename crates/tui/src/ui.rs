@@ -22,9 +22,9 @@ const STONE_BLACK: Color = Color::Rgb(18, 16, 14);
 const STONE_WHITE: Color = Color::Rgb(252, 250, 244);
 const LAST_MOVE: Color = Color::Rgb(190, 30, 30);
 const BEST_MARK: Color = Color::Rgb(0, 110, 50);
-/// Optional cursor highlight (off by default): a lighter patch of wood,
-/// so the selected cell reads as part of the board instead of a blue block.
-const CURSOR_BG: Color = Color::Rgb(236, 208, 138);
+/// Optional cursor (off by default): a single-cell marker exactly on the
+/// intersection, so it can never look offset inside a wide cell.
+const CURSOR_BG: Color = Color::Rgb(92, 126, 178);
 const ACCENT: Style = Style::new().fg(Color::Cyan);
 const WARN: Style = Style::new().fg(Color::LightRed);
 
@@ -185,6 +185,7 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
     let win = app.game.win_line();
     let stars = star_points(size);
     let cursor = app.cursor;
+    let show_cursor = app.show_cursor;
     let show_index = app.show_index;
     let show_cursor = app.show_cursor;
     let ascii = app.ascii;
@@ -284,10 +285,7 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
                     style = style.bg(Color::Rgb(92, 132, 184));
                 }
             }
-            if show_cursor && coord == cursor {
-                // Optional soft selection; hidden by default.
-                style = style.bg(CURSOR_BG).add_modifier(Modifier::BOLD);
-            }
+
             let mut ann_style = style;
             if ann != ' ' {
                 ann_style = ann_style.fg(ann_fg);
@@ -366,9 +364,15 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
             let gy = cy + (cell_h - 1) / 2;
             let view = &views[usize::from(y) * usize::from(size) + usize::from(x)];
 
+            let mut glyph_style = view.style;
+            if show_cursor && Coord::new(x, y) == cursor {
+                glyph_style = glyph_style
+                    .bg(CURSOR_BG)
+                    .add_modifier(Modifier::BOLD);
+            }
             let c0 = &mut buf[(gx, gy)];
             c0.set_symbol(&view.glyph.to_string());
-            c0.set_style(view.style);
+            c0.set_style(glyph_style);
 
             if view.is_best {
                 if let Some(label) = &best_label {
@@ -1087,7 +1091,7 @@ mod tests {
     }
 
     #[test]
-    fn cursor_covers_the_whole_cell() {
+    fn cursor_marks_only_the_intersection() {
         let mut app = test_app("cursor");
         app.show_cursor = true;
         app.cursor = Coord::new(7, 7);
@@ -1096,16 +1100,16 @@ mod tests {
         terminal.draw(|frame| render(frame, &mut app)).unwrap();
         let buffer = terminal.backend().buffer();
         let grid = app.grid;
-        let x0 = grid.x0 + 7 * grid.cell_w;
-        let y0 = grid.y0 + 7 * grid.cell_h;
+        let gx = grid.x0 + 7 * grid.cell_w + (grid.cell_w - 1) / 2;
+        let gy = grid.y0 + 7 * grid.cell_h + (grid.cell_h - 1) / 2;
+        assert_eq!(buffer[(gx, gy)].bg, CURSOR_BG);
+        // no other cell of that block is painted
         for dy in 0..grid.cell_h {
             for dx in 0..grid.cell_w {
-                assert_eq!(
-                    buffer[(x0 + dx, y0 + dy)].bg,
-                    CURSOR_BG,
-                    "cursor cell ({dx},{dy}) has background {:?}",
-                    buffer[(x0 + dx, y0 + dy)].bg
-                );
+                let (x, y) = (grid.x0 + 7 * grid.cell_w + dx, grid.y0 + 7 * grid.cell_h + dy);
+                if (x, y) != (gx, gy) {
+                    assert_ne!(buffer[(x, y)].bg, CURSOR_BG, "cell ({dx},{dy})");
+                }
             }
         }
     }
