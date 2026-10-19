@@ -199,9 +199,9 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
             ('X', 'O', '+', '.')
         }
     } else if grid_lines {
-        ('●', '○', '•', '┼')
+        ('●', '●', '•', '┼')
     } else {
-        ('●', '○', '•', '·')
+        ('●', '●', '•', '·')
     };
     let (hline, vline) = if ascii { ('-', '|') } else { ('─', '│') };
     let line_style = Style::new().fg(BOARD_LINE).bg(BOARD_BG);
