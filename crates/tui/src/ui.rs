@@ -379,7 +379,7 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
                     let style = Style::new().fg(BEST_MARK).bg(BOARD_BG);
                     // Right of the dot when it fits, otherwise a small plate on
                     // the connector row below it.
-                    let pos = if len + 1 <= cell_w {
+                    let pos = if len < cell_w {
                         Some((gx + 1, gy))
                     } else if cell_h >= 2 && len <= cell_w {
                         Some((cx, cy + 1))

@@ -49,10 +49,11 @@ pub enum Overlay {
 }
 
 /// How the value of the best move is shown next to it.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum EvalDisplay {
     None,
     Score,
+    #[default]
     Winrate,
 }
 
@@ -71,12 +72,6 @@ impl EvalDisplay {
             EvalDisplay::Score => "评分",
             EvalDisplay::Winrate => "胜率",
         }
-    }
-}
-
-impl Default for EvalDisplay {
-    fn default() -> Self {
-        EvalDisplay::Winrate
     }
 }
 
@@ -182,10 +177,7 @@ impl App {
     // ---------------------------------------------------------------- engine
 
     pub fn tick(&mut self) {
-        loop {
-            let Some(event) = self.engine.try_recv() else {
-                break;
-            };
+        while let Some(event) = self.engine.try_recv() {
             self.dirty = true;
             let is_best = matches!(event, EngineEvent::BestMove(_));
             if is_best {

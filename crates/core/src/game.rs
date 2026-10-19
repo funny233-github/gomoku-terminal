@@ -43,7 +43,7 @@ pub struct Game {
 
 impl Game {
     pub fn new(size: u8, rule: Rule) -> Result<Self> {
-        if size < 5 || size > crate::coord::MAX_SIZE {
+        if !(5..=crate::coord::MAX_SIZE).contains(&size) {
             return Err(Error::Config(format!(
                 "board size must be 5..={}, got {size}",
                 crate::coord::MAX_SIZE
