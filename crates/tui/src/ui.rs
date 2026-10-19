@@ -187,7 +187,6 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
     let cursor = app.cursor;
     let show_cursor = app.show_cursor;
     let show_index = app.show_index;
-    let show_cursor = app.show_cursor;
     let ascii = app.ascii;
     let best_label = best_label_for(app, &snapshot);
     let forbid = &snapshot.forbid;
