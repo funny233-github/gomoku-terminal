@@ -22,8 +22,9 @@ const STONE_BLACK: Color = Color::Rgb(18, 16, 14);
 const STONE_WHITE: Color = Color::Rgb(252, 250, 244);
 const LAST_MOVE: Color = Color::Rgb(190, 30, 30);
 const BEST_MARK: Color = Color::Rgb(0, 110, 50);
-/// Optional cursor highlight (off by default).
-const CURSOR_BG: Color = Color::Rgb(96, 124, 160);
+/// Optional cursor highlight (off by default): a lighter patch of wood,
+/// so the selected cell reads as part of the board instead of a blue block.
+const CURSOR_BG: Color = Color::Rgb(236, 208, 138);
 const ACCENT: Style = Style::new().fg(Color::Cyan);
 const WARN: Style = Style::new().fg(Color::LightRed);
 
@@ -336,16 +337,20 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
                 let gy = cy + (cell_h - 1) / 2;
                 if x + 1 < size {
                     for dx in 1..cell_w {
+                        // keep whatever background the block already has, so
+                        // the cursor highlight is not cut by the grid lines
+                        let bg = buf[(gx + dx, gy)].bg;
                         let cell = &mut buf[(gx + dx, gy)];
                         cell.set_symbol(&hline.to_string());
-                        cell.set_style(line_style);
+                        cell.set_style(line_style.bg(bg));
                     }
                 }
                 if y + 1 < size {
                     for dy in 1..cell_h {
+                        let bg = buf[(gx, gy + dy)].bg;
                         let cell = &mut buf[(gx, gy + dy)];
                         cell.set_symbol(&vline.to_string());
-                        cell.set_style(line_style);
+                        cell.set_style(line_style.bg(bg));
                     }
                 }
             }
@@ -1079,6 +1084,30 @@ mod tests {
         assert!(flat.contains("路线"), "pv line missing");
         // PV coords (6,6),(7,6),(8,6) on 15x15 are G9 H9 I9
         assert!(flat.contains("G9H9"), "notation missing:\n{text}");
+    }
+
+    #[test]
+    fn cursor_covers_the_whole_cell() {
+        let mut app = test_app("cursor");
+        app.show_cursor = true;
+        app.cursor = Coord::new(7, 7);
+        let backend = TestBackend::new(120, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let grid = app.grid;
+        let x0 = grid.x0 + 7 * grid.cell_w;
+        let y0 = grid.y0 + 7 * grid.cell_h;
+        for dy in 0..grid.cell_h {
+            for dx in 0..grid.cell_w {
+                assert_eq!(
+                    buffer[(x0 + dx, y0 + dy)].bg,
+                    CURSOR_BG,
+                    "cursor cell ({dx},{dy}) has background {:?}",
+                    buffer[(x0 + dx, y0 + dy)].bg
+                );
+            }
+        }
     }
 
     #[test]
