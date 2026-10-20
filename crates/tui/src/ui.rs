@@ -88,17 +88,19 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
 fn render_main(frame: &mut Frame, area: Rect, app: &mut App) {
     let size = u16::from(app.game.size());
 
-    // Cell sizes that can draw a full grid need ch >= 2 (one row for the
-    // vertical connectors). Prefer the biggest one that still leaves room for
-    // the analysis panel, then fall back to filling the width alone.
-    let candidates = [(4u16, 2u16), (3, 2), (2, 2), (2, 1)];
+    // Square cells (a terminal cell is about twice as tall as wide) look best;
+    // prefer the biggest one that still leaves room for the analysis panel,
+    // then fall back to filling the width alone.
+    let candidates = [(6u16, 3u16), (4, 2), (3, 2), (2, 2), (2, 1)];
+    let panel_w = 42u16;
+    let gap = 2u16;
     let mut chosen = None;
-    for reserved in [36u16, 0u16] {
+    for with_panel in [true, false] {
+        let reserved = if with_panel { panel_w + gap } else { 0 };
         for (cw, ch) in candidates {
-            let board_w = cw * size + 8;
-            let board_h = ch * size + 3;
-            if board_h <= area.height && area.width >= board_w + reserved {
-                chosen = Some((cw, ch));
+            let (bw, bh) = board_size(size, cw, ch);
+            if bh <= area.height && bw + reserved <= area.width {
+                chosen = Some((cw, ch, with_panel));
                 break;
             }
         }
@@ -106,30 +108,53 @@ fn render_main(frame: &mut Frame, area: Rect, app: &mut App) {
             break;
         }
     }
-    let (cell_w, cell_h) = chosen.unwrap_or((2, 1));
-    let board_w = (cell_w * size + 8).min(area.width);
-    let panel_w = area.width.saturating_sub(board_w).min(42);
-    let total = board_w + panel_w;
-    let left = area.x + area.width.saturating_sub(total) / 2;
+    let (cell_w, cell_h, with_panel) = chosen.unwrap_or((2, 1, false));
+    let (board_w, board_h) = board_size(size, cell_w, cell_h);
+    let board_w = board_w.min(area.width);
+    let board_h = board_h.min(area.height);
 
-    let board_box_h = (cell_h * size + 3).min(area.height);
+    let panel_w = if with_panel {
+        panel_w.min(area.width.saturating_sub(board_w + gap))
+    } else {
+        0
+    };
+    let total = board_w + if panel_w >= 18 { gap + panel_w } else { 0 };
+    let left = area.x + area.width.saturating_sub(total) / 2;
+    let top = area.y + area.height.saturating_sub(board_h) / 2;
+
     let board_area = Rect {
         x: left,
-        y: area.y + (area.height - board_box_h) / 2,
+        y: top,
         width: board_w,
-        height: board_box_h,
+        height: board_h,
     };
     draw_board(frame, board_area, app, cell_w, cell_h);
 
     if panel_w >= 18 {
+        let panel_h = panel_height(app).min(area.height);
         let panel_area = Rect {
-            x: left + board_w,
-            y: area.y,
+            x: left + board_w + gap,
+            y: top,
             width: panel_w,
-            height: area.height,
+            height: panel_h,
         };
         draw_panel(frame, panel_area, app);
     }
+}
+
+/// Outer size of the board box for a given cell size.
+fn board_size(size: u16, cell_w: u16, cell_h: u16) -> (u16, u16) {
+    let w = (size - 1) * cell_w + (cell_w - 1) / 2 + 9;
+    let h = (size - 1) * cell_h + (cell_h - 1) / 2 + 5;
+    (w, h)
+}
+
+/// Height needed by the analysis panel, so it stays a compact card instead of
+/// a full-height empty box.
+fn panel_height(app: &App) -> u16 {
+    let table_h = app.opts.multipv.clamp(1, 8) + 2;
+    // 2 summary + table + 3 pv + 3 position + 3 chart + 2 borders
+    13 + table_h
 }
 
 fn star_points(size: u8) -> Vec<u8> {
@@ -154,8 +179,9 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let need_w = u16::from(size) * cell_w + 3;
-    let need_h = u16::from(size) * cell_h + 1;
+    let (need_w, need_h) = board_size(u16::from(size), cell_w, cell_h);
+    let need_w = need_w - 2;
+    let need_h = need_h - 2;
     if inner.width < need_w || inner.height < need_h {
         frame.render_widget(Paragraph::new("终端太小，无法显示棋盘").style(WARN), inner);
         app.grid = GridGeom::default();
@@ -301,8 +327,8 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
 
     let buf = frame.buffer_mut();
 
-    // board background over the grid and its coordinate margins
-    for yy in y0..y0 + u16::from(size) * cell_h {
+    // board background: the whole inside of the frame is wood
+    for yy in inner.y..inner.y + inner.height {
         for xx in inner.x..inner.x + inner.width {
             buf[(xx, yy)].set_bg(BOARD_BG);
         }
@@ -410,12 +436,12 @@ fn draw_board(frame: &mut Frame, area: Rect, app: &mut App, cell_w: u16, cell_h:
         let gy = y0 + u16::from(y) * cell_h + (cell_h - 1) / 2;
         let label_style = Style::new().fg(BOARD_LABEL).bg(BOARD_BG);
         buf.set_string(inner.x, gy, &label, label_style);
-        let right = x0 + u16::from(size) * cell_w + 1;
+        let right = x0 + u16::from(size - 1) * cell_w + (cell_w - 1) / 2 + 2;
         if right + 1 < inner.x + inner.width {
             buf.set_string(right, gy, &label, label_style);
         }
     }
-    let fy = y0 + u16::from(size) * cell_h;
+    let fy = y0 + u16::from(size - 1) * cell_h + (cell_h - 1) / 2 + 2;
     for x in 0..size {
         let label = format!("{}", (b'A' + x) as char);
         let fx = x0 + u16::from(x) * cell_w + (cell_w - 1) / 2;
@@ -468,10 +494,11 @@ fn draw_panel(frame: &mut Frame, area: Rect, app: &App) {
         .find(|pv| pv.rank == app.selected_pv)
         .or_else(|| snapshot.pvs.first());
 
-    let table_h = (snapshot.pvs.len().clamp(1, 8) as u16) + 2;
+    let table_h = app.opts.multipv.clamp(1, 8) + 2;
     let rows = Layout::vertical([
         Constraint::Length(2),
         Constraint::Length(table_h),
+        Constraint::Length(3),
         Constraint::Fill(1),
         Constraint::Length(3),
         Constraint::Length(3),
@@ -599,11 +626,11 @@ fn draw_panel(frame: &mut Frame, area: Rect, app: &App) {
             ]),
             Line::from(Span::styled("y 复制（OSC52）", DIM)),
         ]),
-        rows[3],
+        rows[4],
     );
 
     // eval history
-    let chart = Layout::vertical([Constraint::Length(1), Constraint::Length(2)]).split(rows[4]);
+    let chart = Layout::vertical([Constraint::Length(1), Constraint::Length(2)]).split(rows[5]);
     frame.render_widget(
         Paragraph::new(Span::styled("评估曲线 · 黑胜率", DIM)),
         chart[0],
@@ -1059,6 +1086,8 @@ mod tests {
         println!("{}", draw_sized(&mut app, 100, 34));
         println!("=== 120x40 ===");
         println!("{}", draw_sized(&mut app, 120, 40));
+        println!("=== 205x57 ===");
+        println!("{}", draw_sized(&mut app, 205, 57));
     }
 
     #[test]
