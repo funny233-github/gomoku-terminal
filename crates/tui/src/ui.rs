@@ -472,7 +472,9 @@ fn move_glyph(n: usize) -> char {
 // ------------------------------------------------------------------- panel
 
 fn draw_panel(frame: &mut Frame, area: Rect, app: &App) {
-    let title = if app.thinking {
+    let title = if app.thinking && app.endless {
+        format!(" 分析 · 持续分析 {} ", spinner(app.spinner))
+    } else if app.thinking {
         format!(" 分析 · 思考中 {} ", spinner(app.spinner))
     } else {
         " 分析 ".to_string()
@@ -708,7 +710,17 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
     }
     frame.render_widget(Paragraph::new(Span::styled(text, style)), cols[0]);
 
-    if app.thinking {
+    if app.thinking && app.endless {
+        let elapsed = app.elapsed_ms() as f64 / 1000.0;
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                format!("持续 {elapsed:.1}s · s 停止 "),
+                Style::new().fg(Color::Cyan),
+            ))
+            .alignment(Alignment::Right),
+            cols[1],
+        );
+    } else if app.thinking {
         let elapsed = app.elapsed_ms() as f64 / 1000.0;
         let budget = app.opts.time_ms.max(1) as f64 / 1000.0;
         let ratio = (elapsed / budget).clamp(0.0, 1.0);
@@ -735,23 +747,25 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
 
     let hints = Line::from(vec![
         Span::styled("hjkl/方向", ACCENT),
-        Span::styled(" 移动  ", DIM),
+        Span::styled(" 移动 ", DIM),
         Span::styled("Enter/左键", ACCENT),
-        Span::styled(" 落子  ", DIM),
+        Span::styled(" 落子 ", DIM),
         Span::styled("a", ACCENT),
-        Span::styled(" 分析  ", DIM),
+        Span::styled(" 分析 ", DIM),
+        Span::styled("A", ACCENT),
+        Span::styled(" 持续 ", DIM),
         Span::styled("s", ACCENT),
-        Span::styled(" 停止  ", DIM),
+        Span::styled(" 停止 ", DIM),
         Span::styled("u", ACCENT),
-        Span::styled(" 悔棋  ", DIM),
+        Span::styled(" 悔棋 ", DIM),
         Span::styled("n", ACCENT),
-        Span::styled(" 新局  ", DIM),
+        Span::styled(" 新局 ", DIM),
         Span::styled("[/]", ACCENT),
-        Span::styled(" PV  ", DIM),
+        Span::styled(" PV ", DIM),
         Span::styled("Tab", ACCENT),
-        Span::styled(" 预览  ", DIM),
-        Span::styled("? ", ACCENT),
-        Span::styled("帮助  ", DIM),
+        Span::styled(" 预览 ", DIM),
+        Span::styled("?", ACCENT),
+        Span::styled(" 帮助 ", DIM),
         Span::styled("q", ACCENT),
         Span::styled(" 退出", DIM),
     ]);
@@ -775,7 +789,8 @@ const HELP: &[(&str, &str)] = &[
     ("hjkl / 方向键", "移动光标"),
     ("Enter / 空格 / 鼠标左键", "落子"),
     ("鼠标右键", "只移动光标"),
-    ("a", "分析当前局面"),
+    ("a", "分析当前局面（限时）"),
+    ("A", "持续分析，直到按 s 停止"),
     ("s", "停止分析"),
     ("u", "悔棋"),
     ("n", "新局（保留设置）"),

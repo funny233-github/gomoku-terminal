@@ -104,6 +104,8 @@ pub struct App {
     pub mouse: bool,
 
     pub thinking: bool,
+    /// The current search has no time limit and runs until stopped.
+    pub endless: bool,
     /// Started searches whose best move has not arrived yet.
     pending: u32,
     /// The next completion belongs to a cancelled search and must be dropped.
@@ -156,6 +158,7 @@ impl App {
             follow_best: true,
             mouse,
             thinking: false,
+            endless: false,
             pending: 0,
             discard: false,
             search_ply: 0,
@@ -186,6 +189,7 @@ impl App {
                     continue;
                 }
                 self.thinking = false;
+                self.endless = false;
                 self.turn_start = None;
                 if self.discard {
                     self.discard = false;
@@ -196,7 +200,7 @@ impl App {
                 self.record(result);
             }
         }
-        if self.thinking {
+        if self.thinking && !self.endless {
             if let Some(start) = self.turn_start {
                 if start.elapsed() > Duration::from_millis(self.opts.time_ms) + RESULT_GRACE {
                     self.stop();
@@ -223,13 +227,34 @@ impl App {
         if self.thinking {
             self.stop();
         }
+        self.endless = false;
         self.start_search();
+    }
+
+    /// Analyse until the user stops it (infinite time for the engine).
+    pub fn analyze_endless(&mut self) {
+        if self.game.is_over() {
+            self.set_status("对局已结束，按 n 开新局");
+            return;
+        }
+        if self.thinking && self.endless {
+            self.stop();
+            self.set_status("持续分析已停止");
+            return;
+        }
+        if self.thinking {
+            self.stop();
+        }
+        self.endless = true;
+        self.start_search();
+        self.set_status("持续分析中，按 s 停止");
     }
 
     pub fn stop(&mut self) {
         if self.thinking {
             let _ = self.engine.stop();
             self.thinking = false;
+            self.endless = false;
             self.discard = true;
             self.turn_start = None;
             self.dirty = true;
@@ -251,12 +276,25 @@ impl App {
         } else {
             self.analysis.set_forbid(Vec::new());
         }
-        if let Err(e) = self
-            .engine
-            .send(&format!("INFO TIME_LEFT {}", self.opts.time_left_ms.max(1)))
-        {
-            self.error = Some(e.to_string());
-            return;
+        // Rapfi treats TIMEOUT_TURN/MATCH 0 as "no time limit" and searches
+        // until YXSTOP; the normal search uses the configured budget.
+        let (turn_ms, match_ms) = if self.endless {
+            (0, 0)
+        } else {
+            (self.opts.time_ms, self.opts.match_ms)
+        };
+        // Order matters: Rapfi only reaches "unlimited" when the second of the
+        // two commands sees both times as zero (TIMEOUT_TURN reads the current
+        // match time), so MATCH must come first.
+        for line in [
+            format!("INFO TIMEOUT_MATCH {match_ms}"),
+            format!("INFO TIMEOUT_TURN {turn_ms}"),
+            format!("INFO TIME_LEFT {}", self.opts.time_left_ms.max(1)),
+        ] {
+            if let Err(e) = self.engine.send(&line) {
+                self.error = Some(e.to_string());
+                return;
+            }
         }
         self.analysis.begin_search();
         self.search_ply = self.game.moves().len();
@@ -614,6 +652,10 @@ impl App {
             KeyCode::Home => self.cursor = Coord::new(0, self.game.size() - 1),
             KeyCode::End => self.cursor = Coord::new(self.game.size() - 1, 0),
             KeyCode::Enter | KeyCode::Char(' ') => self.place(),
+            KeyCode::Char('A') => self.analyze_endless(),
+            KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.analyze_endless()
+            }
             KeyCode::Char('a') => self.analyze(),
             KeyCode::Char('s') => self.stop(),
             KeyCode::Char('u') => self.undo(),
@@ -865,6 +907,96 @@ done"#,
         let mut cmd = Command::new("sh");
         cmd.arg(&path);
         Engine::spawn(cmd, CoordMode::XFlipY, 15).unwrap()
+    }
+
+    /// Fake engine that never returns a best move on its own (like an
+    /// unlimited search) and logs every command it receives.
+    fn fake_engine_endless(tag: &str) -> (Engine, std::path::PathBuf) {
+        use std::io::Write;
+        use std::process::Command;
+        let path = std::env::temp_dir().join(format!(
+            "gomocalc-tui-endless-{}-{tag}.sh",
+            std::process::id()
+        ));
+        let log = path.with_extension("log");
+        let mut file = std::fs::File::create(&path).unwrap();
+        write!(
+            file,
+            r#"LOG={}
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    case "$line" in
+        ABOUT*) echo 'name="FakeRapfi", version="0.0"';;
+        YXNBEST*) ;;
+        YXSHOWFORBID*) ;;
+        YXSTOP*) echo '6,7';;
+    esac
+done
+"#,
+            log.display()
+        )
+        .unwrap();
+        drop(file);
+        let mut cmd = Command::new("sh");
+        cmd.arg(&path);
+        (Engine::spawn(cmd, CoordMode::XFlipY, 15).unwrap(), log)
+    }
+
+    #[test]
+    fn endless_analysis_ignores_the_time_budget() {
+        let (engine, log) = fake_engine_endless("budget");
+        let game = Game::new(15, Rule::Freestyle).unwrap();
+        let mut app = App::new(
+            engine,
+            game,
+            SearchOptions {
+                time_ms: 200,
+                ..Default::default()
+            },
+            "name=\"Fake\"".to_string(),
+            true,
+            false,
+        );
+        app.analyze_endless();
+        assert!(app.thinking);
+        assert!(app.endless);
+
+        // the engine is told that there is no time limit
+        let mut seen = String::new();
+        for _ in 0..100 {
+            seen = std::fs::read_to_string(&log).unwrap_or_default();
+            if seen.contains("INFO TIMEOUT_TURN 0") && seen.contains("INFO TIMEOUT_MATCH 0") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(seen.contains("INFO TIMEOUT_TURN 0"), "commands:\n{seen}");
+        assert!(seen.contains("INFO TIMEOUT_MATCH 0"), "commands:\n{seen}");
+        assert!(
+            seen.find("INFO TIMEOUT_MATCH 0") < seen.find("INFO TIMEOUT_TURN 0"),
+            "unlimited time needs MATCH before TURN:\n{seen}"
+        );
+
+        // long past the normal budget the search keeps running
+        app.turn_start = Some(Instant::now() - Duration::from_secs(3600));
+        app.tick();
+        assert!(app.thinking, "endless search must not hit the watchdog");
+
+        // s stops it and the next analysis is timed again
+        app.stop();
+        assert!(!app.thinking);
+        assert!(!app.endless);
+        app.analyze();
+        assert!(!app.endless);
+        let mut seen = String::new();
+        for _ in 0..100 {
+            seen = std::fs::read_to_string(&log).unwrap_or_default();
+            if seen.contains("INFO TIMEOUT_TURN 200") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(seen.contains("INFO TIMEOUT_TURN 200"), "commands:\n{seen}");
     }
 
     #[test]

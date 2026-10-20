@@ -136,7 +136,8 @@ terminal text selection (`y` copies the position code through OSC 52).
 |---|---|
 | `hjkl` / arrows | move cursor |
 | `Enter` / `Space` / left click | play |
-| `a` | analyse current position |
+| `a` | analyse current position (time budget) |
+| `A` | analyse until you stop it — Rapfi runs with no time limit |
 | `s` | stop analysis |
 | `u` | undo |
 | `n` | new game (keeps settings) |
@@ -172,6 +173,8 @@ cargo run --release -p gomocalc-tui -- ... --rule 2 --moves F10 A15 H8 A14
 ```
 
 Analysis starts automatically after each move; pass `--no-auto` to disable that.
+Press `A` to let the engine think for as long as you like (it keeps deepening
+until `s`); `a` goes back to the normal time budget.
 `--no-mouse` starts with mouse capture off. `--ascii` switches the board to
 `X/O`, `+` intersections, `-`/`|` lines and `.` dots, for terminals that render
 ambiguous-width glyphs as double width.
